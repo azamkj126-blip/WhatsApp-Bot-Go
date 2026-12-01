@@ -6,6 +6,12 @@ AutoPinterestUpdate.py
 # Databases
 whatsapp_v3.db
 *.db
+*.db-shm
+*.db-wal
+
+# Secrets & Cookies
+.env
+cookies.txt
 
 # Data files
 allowed_users.json
