@@ -283,6 +283,7 @@ var twoWordCommands = map[string]bool{
 	".ملصق بصوت": true, ".qr code": true, ".فك qr": true, ".ريسيت لينك": true,
 	".فحص رابط": true, ".كشف المحذوف": true, ".مرة وحدة": true, ".مرة واحدة": true,
 	".كلمات فقط": true, ".بيكسل ارت": true, ".بيكسل آرت": true,
+	".من هو": true, ".من هي": true,
 }
 
 func resolveTwoWordCmd(parts []string) string {
@@ -607,6 +608,8 @@ func Handle(ctx *BotContext) {
 		HandlePixelArt(ctx)
 	case ".سكيتش", ".اسكتش":
 		HandlePencilSketch(ctx)
+	case ".ويكيبيديا", ".ويكي", ".من هو", ".من هي":
+		HandleWikipedia(ctx)
 	case ".رواية", ".كتاب":
 		HandleNovelCommand(ctx)
 	case ".فلم", ".فيلم", ".مسلسل", ".انمي", ".أنمي", ".كرتون", ".انمي_مدبلج":
@@ -1750,6 +1753,7 @@ func showCommands(ctx *BotContext) {
 ║ ◈ .حديث / .قائمة الاحاديث / .بحث قسم / .كل الاقسام
 ║ ◈ .مواعيد الصلاة [مدينة] / .توقيت [مدينة] / .طقس [مدينة]
 ║ ◈ .ذكرني اتصال / .ذكرني رسالة / .تذكير
+║ ◈ .ويكيبيديا / .من هو [اسم] ┊ ملخص سريع من ويكيبيديا مع الصورة.
 ║ ◈ .ايميل / .اعرف الرقم [رقم]
 ║
 ╠═══『 𖤐 08 | ملاحظة سريعة 』

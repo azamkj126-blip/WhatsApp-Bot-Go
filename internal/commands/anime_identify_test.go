@@ -151,4 +151,11 @@ func TestPixelArtAndPencilSketch(t *testing.T) {
 	if sketch.Bounds().Dx() != 200 || sketch.Bounds().Dy() != 120 {
 		t.Fatalf("unexpected sketch bounds: %v", sketch.Bounds())
 	}
+
+	if q := extractWikiQuery(".من هو إيلون ماسك"); q != "إيلون ماسك" {
+		t.Fatalf("unexpected wiki query: %q", q)
+	}
+	if q := extractWikiQuery(".ويكيبيديا الذكاء الاصطناعي"); q != "الذكاء الاصطناعي" {
+		t.Fatalf("unexpected wiki query: %q", q)
+	}
 }
