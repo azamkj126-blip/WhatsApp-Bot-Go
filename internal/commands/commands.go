@@ -155,6 +155,41 @@ func AddMessage(chatID string, msg *events.Message) {
 
 var lastValidCommand = make(map[string]string)
 
+var emiratiGhazal = []string{
+	"غناتيه",
+	"يزينج",
+	"يحلوج",
+	"فديتج والله",
+	"يا بعد عمري",
+	"لبيه يا غناتي",
+	"ما أروم على هالزين",
+	"يا زين هالطلة",
+	"فديت هالحضور",
+	"عساني ما أنحرم منج",
+	"يا حلاتج والله",
+	"عيوني لج يا غناتيه",
+	"يا حيّ هالشوف",
+	"تامرين أمر يا غناتي",
+}
+
+func maybeSendEmiratiGhazal(ctx *BotContext) {
+	if ctx == nil {
+		return
+	}
+	const targetPhone = "447394524872"
+	isTarget := ctx.Sender.User == targetPhone
+	if !isTarget && ctx.Sender.Server == "lid" && ctx.Client != nil && ctx.Client.Store != nil && ctx.Client.Store.LIDs != nil {
+		if pn, err := ctx.Client.Store.LIDs.GetPNForLID(context.Background(), ctx.Sender); err == nil && pn.User == targetPhone {
+			isTarget = true
+		}
+	}
+	if !isTarget {
+		return
+	}
+	phrase := emiratiGhazal[rand.Intn(len(emiratiGhazal))]
+	sendMessage(ctx, phrase)
+}
+
 func Handle(ctx *BotContext) {
 
 	if ctx.Text == ".bot off" {
@@ -170,6 +205,10 @@ func Handle(ctx *BotContext) {
 
 	if !IsBotEnabled {
 		return
+	}
+
+	if strings.HasPrefix(strings.TrimSpace(ctx.Text), ".") {
+		maybeSendEmiratiGhazal(ctx)
 	}
 
 	// Hibi Check for Saudi Number
