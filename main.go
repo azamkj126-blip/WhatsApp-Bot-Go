@@ -109,6 +109,9 @@ func eventHandler(client *whatsmeow.Client, evt interface{}) {
 			Text:   text,
 		}
 
+		if client.Store == nil || client.Store.ID == nil {
+			return
+		}
 		myNumber := client.Store.ID.User
 		if strings.HasPrefix(myNumber, "212") {
 			commands.HandleMoroccan(ctx)
@@ -867,7 +870,12 @@ func startRenderServer() {
 		port = "3000"
 	}
 	http.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
-		fmt.Fprintf(w, "Go Bot is Alive!\n\nTo pair a new number, go to /pair?phone=YOURNUMBER")
+		c := getActiveClient()
+		status := "NOT CONNECTED (need /pair?phone=YOURNUMBER)"
+		if c != nil && c.IsConnected() && c.IsLoggedIn() && c.Store != nil && c.Store.ID != nil {
+			status = "CONNECTED (" + c.Store.ID.User + ")"
+		}
+		fmt.Fprintf(w, "Go Bot is Alive!\nWhatsApp Status: %s\n\nTo pair a new number, go to /pair?phone=YOURNUMBER", status)
 	})
 	http.HandleFunc("/pair", func(w http.ResponseWriter, r *http.Request) {
 		phone := r.URL.Query().Get("phone")
@@ -879,6 +887,15 @@ func startRenderServer() {
 		deviceStore := container.NewDevice()
 		clientLog := waLog.Stdout("Client", "INFO", true)
 		newClient := whatsmeow.NewClient(deviceStore, clientLog)
+		newClient.AddEventHandler(func(evt interface{}) {
+			switch evt.(type) {
+			case *events.PairSuccess, *events.Connected:
+				if newClient.Store != nil && newClient.Store.ID != nil {
+					setActiveClient(newClient)
+				}
+			}
+			eventHandler(newClient, evt)
+		})
 
 		err := newClient.Connect()
 		if err != nil {
@@ -894,16 +911,13 @@ func startRenderServer() {
 		fmt.Fprintf(w, "Pairing code for %s: %s\n\nPlease enter this code on your phone.\nAfter connecting, the bot will automatically start for this number on the server!", phone, code)
 
 		go func() {
-			for i := 0; i < 60; i++ {
+			for i := 0; i < 180; i++ {
 				if newClient.Store.ID != nil {
+					setActiveClient(newClient)
+					fmt.Printf("تم تسجيل الدخول بنجاح للرقم %s عبر ريندر! البوت جاهز.\n", newClient.Store.ID)
 					break
 				}
 				time.Sleep(1 * time.Second)
-			}
-			if newClient.Store.ID != nil {
-				setActiveClient(newClient)
-				newClient.AddEventHandler(func(evt interface{}) { eventHandler(newClient, evt) })
-				fmt.Printf("تم تسجيل الدخول بنجاح للرقم %s عبر ريندر! البوت جاهز.\n", newClient.Store.ID)
 			}
 		}()
 	})
