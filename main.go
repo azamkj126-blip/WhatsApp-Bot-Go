@@ -591,16 +591,6 @@ func eventHandler(client *whatsmeow.Client, evt interface{}) {
 
 			RunSearch:
 				pinterest.ClearPending(v.Info.Chat.String())
-				client.SendMessage(context.Background(), v.Info.Chat, &waProto.Message{
-					ExtendedTextMessage: &waProto.ExtendedTextMessage{
-						Text: proto.String("صبرك"),
-						ContextInfo: &waProto.ContextInfo{
-							StanzaID:      proto.String(v.Info.ID),
-							Participant:   proto.String(v.Info.Sender.String()),
-							QuotedMessage: v.Message,
-						},
-					},
-				})
 
 				go func() {
 					var results []pinterest.PinResult

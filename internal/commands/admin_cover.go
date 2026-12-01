@@ -56,7 +56,7 @@ func StartGroupClearer(client *whatsmeow.Client) {
 
 // HandleAdminCover extracts the optimal set of admins to cover all groups
 func HandleAdminCover(ctx *BotContext) {
-	sendMessage(ctx, "جاري فحص جميع القروبات واستخراج أفضل المشرفين للتواصل معهم...")
+	// silent loading
 
 	groups, err := ctx.Client.GetJoinedGroups(context.Background())
 	if err != nil {

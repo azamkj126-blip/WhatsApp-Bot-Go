@@ -88,7 +88,6 @@ func HandleExchangeMessage(ctx *BotContext) bool {
 
 	// Handle .نشر broadcast
 	if ctx.Text == ".نشر" {
-		sendMessage(ctx, "جاري إرسال رسالة التبادل لجميع الأرقام في المفضلة...")
 		BroadcastExchange(ctx.Client)
 		return true
 	}

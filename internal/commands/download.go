@@ -35,8 +35,6 @@ func universalDownload(ctx *BotContext) {
 		return
 	}
 
-	sendMessage(ctx, "جاري سحب المقطع من الرابط...")
-
 	// If it's TikTok, use tikwm API because yt-dlp gets IP blocked
 	if strings.Contains(query, "tiktok.com") {
 		downloadTikTok(ctx, query)

@@ -80,11 +80,9 @@ func HandleMDMCommand(ctx *BotContext) bool {
 
 	if session.State == 0 {
 		if num == 1 {
-			sendMessage(ctx, "جاري جلب Tier List...")
 			go fetchTierList(ctx, sessionKey, false)
 			return true
 		} else if num == 2 {
-			sendMessage(ctx, "جاري جلب Top Decks...")
 			go fetchTierList(ctx, sessionKey, true)
 			return true
 		} else {
@@ -97,7 +95,6 @@ func HandleMDMCommand(ctx *BotContext) bool {
 			return true
 		}
 		session.TargetDeck = session.Decks[num-1]
-		sendMessage(ctx, "جاري جلب المجموعات الفرعية لـ "+session.TargetDeck.Name+"...")
 		go fetchDeckDetails(ctx, sessionKey)
 		return true
 	} else if session.State == 3 {

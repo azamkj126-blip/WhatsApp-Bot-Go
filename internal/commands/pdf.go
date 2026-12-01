@@ -35,8 +35,6 @@ func HandlePDF(ctx *BotContext) {
 		return
 	}
 
-	sendMessage(ctx, fmt.Sprintf("جاري تجميع آخر %d صور وتحويلها لـ PDF... ", count))
-
 	msgMutex.Lock()
 	msgs := MessageStore[ctx.ChatID.String()]
 	msgMutex.Unlock()
@@ -167,8 +165,6 @@ func HandleRenamePDF(ctx *BotContext) {
 		sendMessage(ctx, "الملف اللي رديت عليه مو بصيغة PDF!")
 		return
 	}
-
-	sendMessage(ctx, "جاري تغيير اسم الملف وإعادة إرساله... ")
 
 	data, err := ctx.Client.Download(context.Background(), docMsg)
 	if err != nil {

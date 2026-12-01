@@ -149,7 +149,6 @@ func handleInteractiveReply(ctx *BotContext) bool {
 }
 
 func downloadInteractiveMedia(ctx *BotContext, videoID string) {
-	sendMessage(ctx, "جاري تحميل المقطع...")
 	mediaData, err := youtube.DownloadMedia(videoID, false)
 	if err != nil {
 		sendMessage(ctx, "فشل التحميل! ممكن الموقع غير مدعوم أو الرابط غلط.")

@@ -51,8 +51,6 @@ func randomHex(n int) string {
 }
 
 func HandleTempMail(ctx *BotContext) {
-	sendMessage(ctx, "جاري إنشاء إيميلك المؤقت...")
-
 	client := &http.Client{Timeout: 10 * time.Second}
 
 	// 1. Get active domain from mail.tm

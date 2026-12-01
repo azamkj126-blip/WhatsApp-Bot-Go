@@ -46,7 +46,7 @@ func HandleAkinator(ctx *BotContext) {
 		return
 	}
 
-	sendMessage(ctx, "المارد أكيناتور: جاري تحضير اللعبة، فكر بشخصية في عقلك...")
+	// silent loading
 
 	// Create new session
 	payload := &bytes.Buffer{}

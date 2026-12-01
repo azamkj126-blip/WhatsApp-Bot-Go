@@ -92,7 +92,7 @@ func FinishStickerPackCommand(ctx *BotContext) {
 		return
 	}
 
-	sendMessage(ctx, "جاري تجميع الحزمة وتجهيزها...")
+	// silent loading
 
 	// We need to split into multiple packs if > 30 stickers because WhatsApp has a hard limit of 30 per pack
 	numPacks := (len(images) + 29) / 30

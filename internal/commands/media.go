@@ -52,7 +52,7 @@ func HandleMediaCommand(ctx *BotContext, cmd string) {
 		return
 	}
 
-	sendMessage(ctx, "جاري البحث... ")
+	// silent loading
 
 	var results []MediaResult
 
@@ -560,7 +560,7 @@ func HandleEpisodeCommand(ctx *BotContext) {
 		return
 	}
 
-	sendMessage(ctx, fmt.Sprintf("جاري جلب الحلقة %s من %s (من سيرفر مباشر)... ", epNum, showName))
+	// silent loading
 
 	go func() {
 		epNumInt, _ := strconv.Atoi(epNum)
@@ -594,7 +594,7 @@ func HandleEpisodeCommand(ctx *BotContext) {
 			if strings.TrimSpace(link) == "" {
 				continue
 			}
-			sendMessage(ctx, "جاري تجربة السيرفر المباشر... ")
+			// silent loading
 			outPath, dlErr = youtube.DownloadDirectURL(link)
 			if dlErr == nil && outPath != "" {
 				break
@@ -750,7 +750,7 @@ func HandlePartCommand(ctx *BotContext) {
 }
 
 func HandleCartoonList(ctx *BotContext) {
-	sendMessage(ctx, "جاري جلب القائمة... ")
+	// silent loading
 
 	reqURL1 := "https://wwmdrwjkrzdkqjqddfta.supabase.co/rest/v1/series?select=title&order=title.asc"
 	req1, _ := http.NewRequest("GET", reqURL1, nil)
@@ -922,7 +922,7 @@ func HandleStardimaCommand(ctx *BotContext) {
 	}
 
 	activeSource[ctx.Sender.User] = "stardima"
-	sendMessage(ctx, "جاري البحث في ستارديما...")
+	// silent loading
 
 	videos, err := SearchStardima(query)
 	if err != nil || len(videos) == 0 {
@@ -981,7 +981,7 @@ func HandleNumberSelect(ctx *BotContext) {
 	cartoonMutex.Unlock()
 
 	if selected.IsSeries {
-		sendMessage(ctx, fmt.Sprintf("تم اختيار المسلسل: *%s*\nجاري جلب المواسم...", selected.Title))
+		// silent loading
 		seasons, err := GetStardimaSeasons(selected.URL)
 		if err != nil || len(seasons) == 0 {
 			sendMessage(ctx, "لم أتمكن من جلب المواسم.")
@@ -1040,7 +1040,7 @@ func HandleStardimaPart(ctx *BotContext, partIdx int) {
 	stardimaSelectedSeason[ctx.Sender.User] = selSeason
 	cartoonMutex.Unlock()
 
-	sendMessage(ctx, fmt.Sprintf("تم اختيار الموسم: *%s*\nجاري حساب عدد الحلقات...", selSeason.Name))
+	// silent loading
 
 	go func() {
 		episodes, err := GetStardimaEpisodes(selSeason.ID)
@@ -1063,7 +1063,7 @@ func HandleStardimaEpisode(ctx *BotContext, epNum int) {
 		return
 	}
 
-	sendMessage(ctx, "جاري جلب الحلقة وتحميلها...")
+	// silent loading
 
 	go func() {
 		episodes, err := GetStardimaEpisodes(selSeason.ID)
@@ -1128,7 +1128,7 @@ func downloadStardimaMovie(ctx *BotContext, selected StardimaVideo) {
 }
 
 func HandleStardimaList(ctx *BotContext, category string) {
-	sendMessage(ctx, "جاري جلب القائمة من ستارديما (قد يستغرق بضع ثوان)...")
+	// silent loading
 
 	go func() {
 		titles, err := GetStardimaFullList(category)
@@ -1170,7 +1170,7 @@ func HandleStardimaQuality(ctx *BotContext, choice int) {
 		return
 	}
 
-	sendMessage(ctx, "جاري تجهيز وتحميل المقطع بالجودة المطلوبة... (قد يستغرق بعض الوقت)")
+	// silent loading
 
 	go func() {
 		if pending.Type == "movie" {
@@ -1244,7 +1244,7 @@ func sendVideoDataWithSplit(ctx *BotContext, data []byte, animeName, epNum strin
 		return
 	}
 
-	sendMessage(ctx, "الحجم ضخم جداً للواتساب (أكثر من 64 ميجا) وتم طلب جودة 1080p، جاري التقسيم...")
+	// silent loading
 	tempDir, err := os.MkdirTemp("", "video_split")
 	if err != nil {
 		return

@@ -95,8 +95,6 @@ func HandlePrayerTimes(ctx *BotContext, address string) {
 		return
 	}
 
-	sendMessage(ctx, "جاري جلب المواقيت")
-
 	lat, lon, err := getCoordinates(address)
 	if err != nil {
 		sendMessage(ctx, "لم أتمكن من العثور على هذه المدينة. تأكد من الاسم!")

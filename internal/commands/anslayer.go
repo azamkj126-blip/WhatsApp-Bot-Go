@@ -214,7 +214,6 @@ func HandleAnslayerCommand(ctx *BotContext, mode string) {
 	req, _ := http.NewRequest("GET", u, nil)
 	reqHeaders(req, "")
 
-	sendMessage(ctx, "جاري البحث في انمي سلاير...")
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
 		sendMessage(ctx, "حدث خطأ في الاتصال.")
@@ -269,7 +268,7 @@ func HandleAnslayerNumberSelect(ctx *BotContext, number int) bool {
 		selected := session.Animes[number-1]
 		session.SelectedAnime = selected
 
-		sendMessage(ctx, fmt.Sprintf("تم اختيار الأنمي: *%s*\nجاري جلب الحلقات...", selected.AnimeName))
+		// silent: no loading message
 
 		u := fmt.Sprintf("https://anslayer.com/anime/public/anime/get-anime-details?anime_id=%s&fetch_episodes=Yes&more_info=No", selected.AnimeID)
 		req, _ := http.NewRequest("GET", u, nil)
@@ -334,7 +333,6 @@ func HandleAnslayerEpisodeSelect(ctx *BotContext, epNumInt int) bool {
 	}
 
 	if session.Mode == "watch" {
-		sendMessage(ctx, "جاري جلب الحلقة وتحميلها...")
 		go downloadAnslayerEpisode(ctx, session.SelectedAnime, epNumStr, epIDStr)
 		delete(ansSessions, ctx.Sender.User)
 		return true
@@ -575,7 +573,6 @@ func downloadAnslayerEpisode(ctx *BotContext, anime AnslayerAnime, epNum string,
 		}
 
 		if i > 0 {
-			sendMessage(ctx, fmt.Sprintf("السيرفر السابق محذوف، جاري تجربة سيرفر بديل (%d/%d)...", i+1, len(links)))
 		}
 
 		data, err = DownloadM3U8WithQuality(targetLink, "bestvideo[height<=720]+bestaudio/best[height<=720]")

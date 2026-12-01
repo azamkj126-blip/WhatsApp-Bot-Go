@@ -163,7 +163,9 @@ func HandleDownloadCommand(ctx *BotContext) bool {
 		if !isHTTPURL(query) {
 			target = "ytsearch1:" + query
 		}
-		sendMessage(ctx, resolveCustomOutput(ctx, ".اغنية", "جاري البحث..."))
+		if custom := resolveCustomOutput(ctx, ".اغنية", ""); custom != "" {
+			sendMessage(ctx, custom)
+		}
 
 		go func() {
 			jsonStr, out := searchMetadata(target, true, query)
@@ -220,7 +222,9 @@ func HandleDownloadCommand(ctx *BotContext) bool {
 		if !isHTTPURL(target) {
 			target = "ytsearch1:" + target
 		}
-		sendMessage(ctx, resolveCustomOutput(ctx, ".تحميل", "جاري التنزيل..."))
+		if custom := resolveCustomOutput(ctx, ".تحميل", ""); custom != "" {
+			sendMessage(ctx, custom)
+		}
 		go processDownload(ctx, target, "video")
 		return true
 	}

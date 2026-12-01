@@ -69,8 +69,6 @@ func appendLinkToFile(code string) {
 }
 
 func filterAndSendLinks(ctx *BotContext, codes []string) {
-	sendMessage(ctx, "جاري فحص الروابط... (قد يستغرق بعض الوقت)")
-
 	joinedGroups, err := ctx.Client.GetJoinedGroups(context.Background())
 	if err != nil {
 		sendMessage(ctx, "فشل في جلب قائمة القروبات الحالية.")
@@ -375,7 +373,7 @@ func Handle(ctx *BotContext) {
 
 	if len(parts) > 1 {
 		twoWordCmd := cmdName + " " + strings.ToLower(parts[1])
-		if twoWordCmd == ".مواعيد صلاة" || twoWordCmd == ".مشرفين القروبات" || twoWordCmd == ".تنظيف القروبات" || twoWordCmd == ".مواعيد الصلاة" || twoWordCmd == ".فك ميوت" || twoWordCmd == ".تعديل امر" || twoWordCmd == ".تعديل رد" || twoWordCmd == ".اعرف الرقم" || twoWordCmd == ".تعديل حقوق" || twoWordCmd == ".تعديل حقوقي" || twoWordCmd == ".تعديل حزمة" || twoWordCmd == ".تعديل ملصق" || twoWordCmd == ".معلومات هبهبية" || twoWordCmd == ".سحب اشراف" || twoWordCmd == ".منع امر" || twoWordCmd == ".منع منع" || twoWordCmd == ".فك منع امر" || twoWordCmd == ".سماح امر" || twoWordCmd == ".فك كومنت" || twoWordCmd == ".عمل حزمة" || twoWordCmd == ".صنع حزمة" || twoWordCmd == ".انهاء الحزمة" || twoWordCmd == ".إلغاء الحزمة" || twoWordCmd == ".الغاء الحزمة" || twoWordCmd == ".ذكرني اتصال" || twoWordCmd == ".ذكرني رسالة" || twoWordCmd == ".قائمة الاحاديث" || twoWordCmd == ".قائمة الأحاديث" || twoWordCmd == ".اسم pdf" || twoWordCmd == ".بحث قسم" || twoWordCmd == ".كل الاقسام" || twoWordCmd == ".كل الأقسام" || twoWordCmd == ".قائمة الكراتين" || twoWordCmd == ".حذف الاغنية" || twoWordCmd == ".حذف روابطي" || twoWordCmd == ".ملصق بصوت" {
+		if twoWordCmd == ".مواعيد صلاة" || twoWordCmd == ".مشرفين القروبات" || twoWordCmd == ".تنظيف القروبات" || twoWordCmd == ".مواعيد الصلاة" || twoWordCmd == ".فك ميوت" || twoWordCmd == ".تعديل امر" || twoWordCmd == ".تعديل رد" || twoWordCmd == ".اعرف الرقم" || twoWordCmd == ".تعديل حقوق" || twoWordCmd == ".تعديل حقوقي" || twoWordCmd == ".تعديل حزمة" || twoWordCmd == ".تعديل ملصق" || twoWordCmd == ".معلومات هبهبية" || twoWordCmd == ".سحب اشراف" || twoWordCmd == ".منع امر" || twoWordCmd == ".منع منع" || twoWordCmd == ".فك منع امر" || twoWordCmd == ".سماح امر" || twoWordCmd == ".فك كومنت" || twoWordCmd == ".عمل حزمة" || twoWordCmd == ".صنع حزمة" || twoWordCmd == ".انهاء الحزمة" || twoWordCmd == ".إلغاء الحزمة" || twoWordCmd == ".الغاء الحزمة" || twoWordCmd == ".ذكرني اتصال" || twoWordCmd == ".ذكرني رسالة" || twoWordCmd == ".قائمة الاحاديث" || twoWordCmd == ".قائمة الأحاديث" || twoWordCmd == ".اسم pdf" || twoWordCmd == ".بحث قسم" || twoWordCmd == ".كل الاقسام" || twoWordCmd == ".كل الأقسام" || twoWordCmd == ".قائمة الكراتين" || twoWordCmd == ".حذف الاغنية" || twoWordCmd == ".حذف روابطي" || twoWordCmd == ".ملصق بصوت" || twoWordCmd == ".qr code" || twoWordCmd == ".ريسيت لينك" {
 			cmdName = twoWordCmd
 		}
 	}
@@ -390,7 +388,7 @@ func Handle(ctx *BotContext) {
 			cmdName = strings.ToLower(parts[0])
 			if len(parts) > 1 {
 				twoWordCmd := cmdName + " " + strings.ToLower(parts[1])
-				if twoWordCmd == ".مواعيد صلاة" || twoWordCmd == ".مشرفين القروبات" || twoWordCmd == ".تنظيف القروبات" || twoWordCmd == ".مواعيد الصلاة" || twoWordCmd == ".فك ميوت" || twoWordCmd == ".تعديل امر" || twoWordCmd == ".تعديل رد" || twoWordCmd == ".اعرف الرقم" || twoWordCmd == ".تعديل حقوق" || twoWordCmd == ".تعديل حقوقي" || twoWordCmd == ".تعديل حزمة" || twoWordCmd == ".تعديل ملصق" || twoWordCmd == ".معلومات هبهبية" || twoWordCmd == ".سحب اشراف" || twoWordCmd == ".منع امر" || twoWordCmd == ".منع منع" || twoWordCmd == ".فك منع امر" || twoWordCmd == ".سماح امر" || twoWordCmd == ".فك كومنت" || twoWordCmd == ".عمل حزمة" || twoWordCmd == ".صنع حزمة" || twoWordCmd == ".انهاء الحزمة" || twoWordCmd == ".إلغاء الحزمة" || twoWordCmd == ".الغاء الحزمة" || twoWordCmd == ".ذكرني اتصال" || twoWordCmd == ".ذكرني رسالة" || twoWordCmd == ".قائمة الاحاديث" || twoWordCmd == ".قائمة الأحاديث" || twoWordCmd == ".اسم pdf" || twoWordCmd == ".بحث قسم" || twoWordCmd == ".كل الاقسام" || twoWordCmd == ".كل الأقسام" || twoWordCmd == ".قائمة الكراتين" || twoWordCmd == ".حذف الاغنية" || twoWordCmd == ".حذف روابطي" || twoWordCmd == ".ملصق بصوت" {
+				if twoWordCmd == ".مواعيد صلاة" || twoWordCmd == ".مشرفين القروبات" || twoWordCmd == ".تنظيف القروبات" || twoWordCmd == ".مواعيد الصلاة" || twoWordCmd == ".فك ميوت" || twoWordCmd == ".تعديل امر" || twoWordCmd == ".تعديل رد" || twoWordCmd == ".اعرف الرقم" || twoWordCmd == ".تعديل حقوق" || twoWordCmd == ".تعديل حقوقي" || twoWordCmd == ".تعديل حزمة" || twoWordCmd == ".تعديل ملصق" || twoWordCmd == ".معلومات هبهبية" || twoWordCmd == ".سحب اشراف" || twoWordCmd == ".منع امر" || twoWordCmd == ".منع منع" || twoWordCmd == ".فك منع امر" || twoWordCmd == ".سماح امر" || twoWordCmd == ".فك كومنت" || twoWordCmd == ".عمل حزمة" || twoWordCmd == ".صنع حزمة" || twoWordCmd == ".انهاء الحزمة" || twoWordCmd == ".إلغاء الحزمة" || twoWordCmd == ".الغاء الحزمة" || twoWordCmd == ".ذكرني اتصال" || twoWordCmd == ".ذكرني رسالة" || twoWordCmd == ".قائمة الاحاديث" || twoWordCmd == ".قائمة الأحاديث" || twoWordCmd == ".اسم pdf" || twoWordCmd == ".بحث قسم" || twoWordCmd == ".كل الاقسام" || twoWordCmd == ".كل الأقسام" || twoWordCmd == ".قائمة الكراتين" || twoWordCmd == ".حذف الاغنية" || twoWordCmd == ".حذف روابطي" || twoWordCmd == ".ملصق بصوت" || twoWordCmd == ".qr code" || twoWordCmd == ".ريسيت لينك" {
 					cmdName = twoWordCmd
 				}
 			}
@@ -632,6 +630,12 @@ func Handle(ctx *BotContext) {
 		if len(parts) > 1 && parts[1] == "القروب" {
 			getGroupLink(ctx)
 		}
+	case ".لينك":
+		getGroupLink(ctx)
+	case ".ريسيت لينك":
+		resetGroupLinkAndSend(ctx)
+	case ".qr code", ".qr":
+		HandleQRCode(ctx)
 	case ".نص", ".تفريغ", ".لخص", ".دبلج":
 		targetLang := "ar"
 		if len(parts) > 1 {
@@ -1369,12 +1373,6 @@ func makeSticker(ctx *BotContext) {
 			return
 		}
 
-		if isSteal {
-			sendMessage(ctx, fmt.Sprintf("جاري سرقة وتعديل حقوق %d ملصق", len(mediaMsgs)))
-		} else {
-			sendMessage(ctx, fmt.Sprintf("جاري تحويل %d صورة إلى ملصقات بحقوقك", len(mediaMsgs)))
-		}
-
 		// Reverse them back to send in order
 		// Limit concurrency to 2 to avoid overloading the CPU with ffmpeg
 		var wg sync.WaitGroup
@@ -1452,11 +1450,13 @@ func makeSticker(ctx *BotContext) {
 	}
 
 	if isSteal {
-		outMsg := resolveCustomOutput(ctx, ".تعديل ملصق", "يتم التعديل")
-		sendMessage(ctx, outMsg)
+		if outMsg := resolveCustomOutput(ctx, ".تعديل ملصق", ""); outMsg != "" {
+			sendMessage(ctx, outMsg)
+		}
 	} else {
-		outMsg := resolveCustomOutput(ctx, ".ملصق", "جاري صنع الملصق")
-		sendMessage(ctx, outMsg)
+		if outMsg := resolveCustomOutput(ctx, ".ملصق", ""); outMsg != "" {
+			sendMessage(ctx, outMsg)
+		}
 	}
 
 	data, err := ctx.Client.Download(context.Background(), mediaMsg)
@@ -1642,6 +1642,7 @@ func showCommands(ctx *BotContext) {
 .اشراف / .سحب اشراف : ترقية عضو لأدمن أو سحب الإشراف (بالرد)
 .حذف [عدد] / .delete : حذف رسالة بالرد عليها، أو حذف آخر N رسالة في القروب أو لشخص بالرد/المنشن
 .قفل / .فتح : قفل أو فتح القروب
+.لينك / .ريسيت لينك : جلب رابط القروب أو تجديده برابط جديد
 .كومنت / .فك كومنت : منع الأعضاء من الإرسال أو السماح لهم
 .استقبال [نص] : تعيين رسالة ترحيب للأعضاء الجدد (أو بدون نص لإلغائها)
 .رياكت [إيموجي] : تفاعل تلقائي على رسائل شخص (بالرد عليه، أو بدون إيموجي لإلغائه)
@@ -1687,6 +1688,7 @@ func showCommands(ctx *BotContext) {
 .تفريغ : تفريغ رسالة صوتية إلى نص (بالرد عليها)
 .pdf : تحويل صور إلى ملف PDF
 .اسم pdf [اسم] : تغيير اسم ملف PDF
+.qr code [رابط] أو .qr : تحويل أي رابط أو نص لصورة QR (مع الأمر أو بالرد)
 
 [ 7. الألعاب ويوغي يو ]
 .القائمة : قائمة ألعاب القروب (أونو، إكس أو، كونكت 4، المشنقة...) و .اوامر اللعبة للمساعدة
@@ -2494,6 +2496,22 @@ func revokeGroupLink(ctx *BotContext) {
 	}
 }
 
+func resetGroupLinkAndSend(ctx *BotContext) {
+	if !isAllowedUser(ctx) {
+		return
+	}
+	if !strings.HasSuffix(ctx.ChatID.String(), "@g.us") {
+		sendMessage(ctx, "هذا الأمر للقروبات فقط!")
+		return
+	}
+	link, err := ctx.Client.GetGroupInviteLink(context.Background(), ctx.ChatID, true)
+	if err != nil {
+		sendMessage(ctx, "فشل تجديد الرابط، تأكد إني أدمن! "+err.Error())
+	} else {
+		sendMessage(ctx, "تم تجديد رابط القروب:\nhttps://chat.whatsapp.com/"+link)
+	}
+}
+
 func setGroupPic(ctx *BotContext) {
 	if !isAllowedUser(ctx) {
 		return
@@ -2540,7 +2558,6 @@ func setGroupPic(ctx *BotContext) {
 
 func refreshPinterest(ctx *BotContext) {
 	if last, ok := pinterest.GetLastSearch(ctx.ChatID.String()); ok {
-		sendMessage(ctx, "جاري البحث عن صور جديدة")
 		go func() {
 			var results []pinterest.PinResult
 			if last.Aspect == "foryou" {
@@ -2637,7 +2654,6 @@ func pinterestForYou(ctx *BotContext) {
 
 	pinterest.SetLastSearch(ctx.ChatID.String(), "", "foryou", count, false, "", "")
 
-	sendMessage(ctx, "جاري جلب صور للفوريو")
 	go func() {
 		results := pinterest.ForYouPinterest("all")
 		if len(results) > 0 {
@@ -2681,7 +2697,6 @@ func pinterestForYou(ctx *BotContext) {
 func pinterestMatchingIcons(ctx *BotContext) {
 	query := strings.TrimSpace(strings.Replace(ctx.Text, ".تطقيم", "", 1))
 	count := 20
-	sendMessage(ctx, "جاري البحث عن تطقيمات")
 	go func() {
 		results := pinterest.SearchPinterestMatchingIcons(query, count)
 		pairs := pinterest.GetMatchingPairs(results, 1)

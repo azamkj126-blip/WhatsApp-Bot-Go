@@ -52,8 +52,6 @@ func HandleCallerID(ctx *BotContext, number string) {
 		return
 	}
 
-	sendMessage(ctx, "🕵️‍♂️ جاري اختراق قاعدة البيانات...")
-
 	// Cleanup number
 	number = strings.ReplaceAll(number, " ", "")
 	number = strings.ReplaceAll(number, "+", "")

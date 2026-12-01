@@ -38,8 +38,6 @@ func HandleRemoveMusic(ctx *BotContext) {
 		return
 	}
 
-	sendMessage(ctx, "جاري كتم الصوت من الفيديو...")
-
 	tmpDir, _ := os.MkdirTemp("", "vocal_remover")
 	defer os.RemoveAll(tmpDir)
 

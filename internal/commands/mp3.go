@@ -28,8 +28,6 @@ func convertToMp3(ctx *BotContext) {
 		return
 	}
 
-	sendMessage(ctx, "جاري تحويل الفيديو إلى صوت...")
-
 	// Download the video
 	data, err := ctx.Client.Download(context.Background(), videoMsg)
 	if err != nil {
