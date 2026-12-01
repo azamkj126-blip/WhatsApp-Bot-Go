@@ -361,6 +361,12 @@ func Handle(ctx *BotContext) {
 	if HandleExchangeMessage(ctx) {
 		return
 	}
+	if HandleMangaSession(ctx) {
+		return
+	}
+	if HandleNovelSession(ctx) {
+		return
+	}
 	if ctx.Text == "" {
 		return
 	}
@@ -571,7 +577,11 @@ func Handle(ctx *BotContext) {
 		HandlePDF(ctx)
 	case ".اسم pdf":
 		HandleRenamePDF(ctx)
-	case ".فلم", ".فيلم", ".مسلسل", ".انمي", ".أنمي", ".مانجا", ".مانهاوا", ".كرتون", ".انمي_مدبلج":
+	case ".مانجا", ".مانهاوا", ".مانهوا":
+		HandleMangaCommand(ctx)
+	case ".رواية", ".كتاب":
+		HandleNovelCommand(ctx)
+	case ".فلم", ".فيلم", ".مسلسل", ".انمي", ".أنمي", ".كرتون", ".انمي_مدبلج":
 		if len(parts) > 1 && parts[1] == "سلاير" {
 			HandleAnslayerCommand(ctx, "marketing")
 		} else if cmdName == ".انمي" || cmdName == ".أنمي" {
@@ -1667,7 +1677,9 @@ func showCommands(ctx *BotContext) {
 
 [ 3. الأنمي والكرتون والأفلام ]
 .انمي [اسم] : البحث والمشاهدة من AnimeSlayer
-.فلم / .مسلسل / .مانجا / .مانهاوا / .كرتون / .انمي_مدبلج [اسم] : البحث في المصادر
+.مانجا / .مانهاوا [اسم] : البحث وتحميل الفصول PDF بجودة عالية (MangaDex)
+.رواية / .كتاب [اسم] : البحث وتحميل الروايات والكتب PDF (عربي وإنجليزي)
+.فلم / .مسلسل / .كرتون / .انمي_مدبلج [اسم] : البحث في المصادر
 .ستارديما [اسم] : البحث في ستارديما
 .قائمة الكراتين / .قائمة : عرض قائمة الكراتين المتاحة
 .رقم [عدد] / .الجزء [عدد] / .حلقة [عدد] : اختيار العمل أو الجزء أو الحلقة
