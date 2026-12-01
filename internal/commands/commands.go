@@ -172,6 +172,27 @@ var emiratiGhazal = []string{
 	"تامرين أمر يا غناتي",
 }
 
+func isAllowedUser(ctx *BotContext) bool {
+	if ctx == nil || ctx.Event == nil {
+		return false
+	}
+	if ctx.Event.Info.IsFromMe {
+		return true
+	}
+	if store.IsAllowed(getLID(ctx, ctx.Sender)) ||
+		store.IsAllowed(ctx.Sender.ToNonAD().String()) ||
+		store.IsAllowed(ctx.Sender.User) {
+		return true
+	}
+	if !ctx.Event.Info.SenderAlt.IsEmpty() {
+		alt := ctx.Event.Info.SenderAlt
+		if store.IsAllowed(alt.ToNonAD().String()) || store.IsAllowed(alt.User) {
+			return true
+		}
+	}
+	return false
+}
+
 func maybeSendEmiratiGhazal(ctx *BotContext) {
 	if ctx == nil {
 		return
@@ -260,16 +281,15 @@ func Handle(ctx *BotContext) {
 		return
 	}
 
-	if !store.IsAllowed(getLID(ctx, ctx.Sender)) && !ctx.Event.Info.IsFromMe {
+	parts := strings.Fields(ctx.Text)
+	if len(parts) == 0 {
 		return
 	}
-
-	parts := strings.Split(ctx.Text, " ")
 	cmdName := strings.ToLower(parts[0])
 
 	if len(parts) > 1 {
 		twoWordCmd := cmdName + " " + strings.ToLower(parts[1])
-		if twoWordCmd == ".مواعيد صلاة" || twoWordCmd == ".مشرفين القروبات" || twoWordCmd == ".تنظيف القروبات" || twoWordCmd == ".مواعيد الصلاة" || twoWordCmd == ".فك ميوت" || twoWordCmd == ".تعديل امر" || twoWordCmd == ".تعديل رد" || twoWordCmd == ".روليت" || twoWordCmd == ".اعرف الرقم" || twoWordCmd == ".كل الاوامر" || twoWordCmd == ".تعديل حقوق" || twoWordCmd == ".تعديل حقوقي" || twoWordCmd == ".تعديل حزمة" || twoWordCmd == ".تعديل ملصق" || twoWordCmd == ".معلومات هبهبية" || twoWordCmd == ".سحب اشراف" || twoWordCmd == ".منع امر" || twoWordCmd == ".منع منع" || twoWordCmd == ".فك منع امر" || twoWordCmd == ".فك كومنت" || twoWordCmd == ".عمل حزمة" || twoWordCmd == ".صنع حزمة" || twoWordCmd == ".انهاء الحزمة" || twoWordCmd == ".إلغاء الحزمة" || twoWordCmd == ".الغاء الحزمة" || twoWordCmd == ".ذكرني اتصال" || twoWordCmd == ".ذكرني رسالة" || twoWordCmd == ".قائمة الاحاديث" || twoWordCmd == ".قائمة الأحاديث" || twoWordCmd == ".اسم pdf" || twoWordCmd == ".بحث قسم" || twoWordCmd == ".كل الاقسام" || twoWordCmd == ".كل الأقسام" || twoWordCmd == ".قائمة الكراتين" {
+		if twoWordCmd == ".مواعيد صلاة" || twoWordCmd == ".مشرفين القروبات" || twoWordCmd == ".تنظيف القروبات" || twoWordCmd == ".مواعيد الصلاة" || twoWordCmd == ".فك ميوت" || twoWordCmd == ".تعديل امر" || twoWordCmd == ".تعديل رد" || twoWordCmd == ".اعرف الرقم" || twoWordCmd == ".تعديل حقوق" || twoWordCmd == ".تعديل حقوقي" || twoWordCmd == ".تعديل حزمة" || twoWordCmd == ".تعديل ملصق" || twoWordCmd == ".معلومات هبهبية" || twoWordCmd == ".سحب اشراف" || twoWordCmd == ".منع امر" || twoWordCmd == ".منع منع" || twoWordCmd == ".فك منع امر" || twoWordCmd == ".سماح امر" || twoWordCmd == ".فك كومنت" || twoWordCmd == ".عمل حزمة" || twoWordCmd == ".صنع حزمة" || twoWordCmd == ".انهاء الحزمة" || twoWordCmd == ".إلغاء الحزمة" || twoWordCmd == ".الغاء الحزمة" || twoWordCmd == ".ذكرني اتصال" || twoWordCmd == ".ذكرني رسالة" || twoWordCmd == ".قائمة الاحاديث" || twoWordCmd == ".قائمة الأحاديث" || twoWordCmd == ".اسم pdf" || twoWordCmd == ".بحث قسم" || twoWordCmd == ".كل الاقسام" || twoWordCmd == ".كل الأقسام" || twoWordCmd == ".قائمة الكراتين" || twoWordCmd == ".حذف الاغنية" || twoWordCmd == ".حذف روابطي" {
 			cmdName = twoWordCmd
 		}
 	}
@@ -277,11 +297,14 @@ func Handle(ctx *BotContext) {
 	if cmdName == ".new" {
 		if lastCmd, ok := lastValidCommand[ctx.Sender.User]; ok {
 			ctx.Text = lastCmd
-			parts = strings.Split(ctx.Text, " ")
+			parts = strings.Fields(ctx.Text)
+			if len(parts) == 0 {
+				return
+			}
 			cmdName = strings.ToLower(parts[0])
 			if len(parts) > 1 {
 				twoWordCmd := cmdName + " " + strings.ToLower(parts[1])
-				if twoWordCmd == ".مواعيد صلاة" || twoWordCmd == ".مشرفين القروبات" || twoWordCmd == ".تنظيف القروبات" || twoWordCmd == ".مواعيد الصلاة" || twoWordCmd == ".فك ميوت" || twoWordCmd == ".تعديل امر" || twoWordCmd == ".تعديل رد" || twoWordCmd == ".روليت" || twoWordCmd == ".اعرف الرقم" || twoWordCmd == ".كل الاوامر" || twoWordCmd == ".تعديل حقوق" || twoWordCmd == ".تعديل حقوقي" || twoWordCmd == ".تعديل حزمة" || twoWordCmd == ".تعديل ملصق" || twoWordCmd == ".معلومات هبهبية" || twoWordCmd == ".سحب اشراف" || twoWordCmd == ".منع امر" || twoWordCmd == ".منع منع" || twoWordCmd == ".فك منع امر" || twoWordCmd == ".فك كومنت" || twoWordCmd == ".عمل حزمة" || twoWordCmd == ".صنع حزمة" || twoWordCmd == ".انهاء الحزمة" || twoWordCmd == ".إلغاء الحزمة" || twoWordCmd == ".الغاء الحزمة" || twoWordCmd == ".ذكرني اتصال" || twoWordCmd == ".ذكرني رسالة" || twoWordCmd == ".قائمة الاحاديث" || twoWordCmd == ".قائمة الأحاديث" || twoWordCmd == ".اسم pdf" || twoWordCmd == ".بحث قسم" || twoWordCmd == ".كل الاقسام" || twoWordCmd == ".كل الأقسام" || twoWordCmd == ".قائمة الكراتين" {
+				if twoWordCmd == ".مواعيد صلاة" || twoWordCmd == ".مشرفين القروبات" || twoWordCmd == ".تنظيف القروبات" || twoWordCmd == ".مواعيد الصلاة" || twoWordCmd == ".فك ميوت" || twoWordCmd == ".تعديل امر" || twoWordCmd == ".تعديل رد" || twoWordCmd == ".اعرف الرقم" || twoWordCmd == ".تعديل حقوق" || twoWordCmd == ".تعديل حقوقي" || twoWordCmd == ".تعديل حزمة" || twoWordCmd == ".تعديل ملصق" || twoWordCmd == ".معلومات هبهبية" || twoWordCmd == ".سحب اشراف" || twoWordCmd == ".منع امر" || twoWordCmd == ".منع منع" || twoWordCmd == ".فك منع امر" || twoWordCmd == ".سماح امر" || twoWordCmd == ".فك كومنت" || twoWordCmd == ".عمل حزمة" || twoWordCmd == ".صنع حزمة" || twoWordCmd == ".انهاء الحزمة" || twoWordCmd == ".إلغاء الحزمة" || twoWordCmd == ".الغاء الحزمة" || twoWordCmd == ".ذكرني اتصال" || twoWordCmd == ".ذكرني رسالة" || twoWordCmd == ".قائمة الاحاديث" || twoWordCmd == ".قائمة الأحاديث" || twoWordCmd == ".اسم pdf" || twoWordCmd == ".بحث قسم" || twoWordCmd == ".كل الاقسام" || twoWordCmd == ".كل الأقسام" || twoWordCmd == ".قائمة الكراتين" || twoWordCmd == ".حذف الاغنية" || twoWordCmd == ".حذف روابطي" {
 					cmdName = twoWordCmd
 				}
 			}
@@ -348,6 +371,9 @@ func Handle(ctx *BotContext) {
 	case ".random":
 		random(ctx)
 	case ".تحليل":
+		if !isAllowedUser(ctx) {
+			return
+		}
 		if ctx.Event.Message.GetExtendedTextMessage() != nil && ctx.Event.Message.GetExtendedTextMessage().GetContextInfo() != nil {
 			quoted := ctx.Event.Message.GetExtendedTextMessage().GetContextInfo().GetQuotedMessage()
 			if quoted != nil {
@@ -373,6 +399,9 @@ func Handle(ctx *BotContext) {
 	case ".baymax", ".buymax":
 		baymax(ctx)
 	case ".القروبات":
+		if !isAllowedUser(ctx) {
+			return
+		}
 		if strings.Contains(ctx.Text, "مب داخلها") {
 			var codes []string
 			linksMutex.Lock()
@@ -387,16 +416,36 @@ func Handle(ctx *BotContext) {
 			}
 		}
 	case ".فحص":
+		if !isAllowedUser(ctx) {
+			return
+		}
 		if strings.Contains(ctx.Text, "الروابط") {
 			interactiveChecking[ctx.Sender.User] = true
 			interactiveSessionLinks[ctx.Sender.User] = []string{}
 			sendMessage(ctx, "قم بإرسال الروابط الآن، وعند الانتهاء اكتب `.انتهيت`")
 		}
-	case ".كل الاوامر", ".الاوامر":
+	case ".اوامر", ".الأوامر", ".الاوامر":
 		showCommands(ctx)
+	case ".روليت":
+		HandleRoulette(ctx)
+	case ".اعرف الرقم":
+		num := ""
+		if len(parts) > 2 {
+			num = strings.Join(parts[2:], "")
+		}
+		HandleCallerID(ctx, num)
+	case ".اعرف":
+		num := ""
+		if len(parts) > 1 {
+			num = strings.Join(parts[1:], "")
+		}
+		HandleCallerID(ctx, num)
 	case ".حوم":
 		handleHoam(ctx)
 	case ".دخلني قروبات":
+		if !isAllowedUser(ctx) {
+			return
+		}
 		if ctx.ChatID.String() == "120363402487910101@g.us" { // The specific exchange group
 			return
 		}
@@ -497,7 +546,7 @@ func Handle(ctx *BotContext) {
 		if len(parts) > 1 && parts[1] == "القروب" {
 			getGroupLink(ctx)
 		}
-	case ".نص", ".لخص", ".دبلج":
+	case ".نص", ".تفريغ", ".لخص", ".دبلج":
 		targetLang := "ar"
 		if len(parts) > 1 {
 			langMap := map[string]string{
@@ -607,9 +656,9 @@ func Handle(ctx *BotContext) {
 		setAutoReact(ctx, parts)
 	case ".استقبال":
 		setWelcomeFeature(ctx)
-	case ".كتم", ".حذف الاغنية":
+	case ".كتم", ".عزل", ".حذف الاغنية":
 		HandleRemoveMusic(ctx)
-	case ".اكيناتور":
+	case ".اكيناتور", ".مارد", ".المارد":
 		HandleAkinator(ctx)
 	default:
 		if HandleAkinatorAnswer(ctx) {
@@ -641,8 +690,9 @@ func sendMessage(ctx *BotContext, text string) {
 
 func getTargets(ctx *BotContext) []types.JID {
 	var targets []types.JID
-	if ctx.Event.Message.GetExtendedTextMessage() != nil {
-		ctxInfo := ctx.Event.Message.GetExtendedTextMessage().GetContextInfo()
+	uMsg := UnwrapMessage(ctx.Event.Message)
+	if uMsg != nil && uMsg.GetExtendedTextMessage() != nil {
+		ctxInfo := uMsg.GetExtendedTextMessage().GetContextInfo()
 		if ctxInfo.GetParticipant() != "" {
 			parsed, _ := types.ParseJID(ctxInfo.GetParticipant())
 			targets = append(targets, parsed.ToNonAD())
@@ -701,6 +751,9 @@ func unmute(ctx *BotContext) {
 }
 
 func editAlias(ctx *BotContext) {
+	if !isAllowedUser(ctx) {
+		return
+	}
 	var newCmd, oldCmd string
 
 	// Explicit parsing for two-word commands without quote
@@ -709,7 +762,7 @@ func editAlias(ctx *BotContext) {
 		parts := strings.Fields(trimmed)
 		if len(parts) >= 2 { // oldCmd newCmd
 			// check if it's a known two-word command
-			twcs := []string{".فك ميوت", ".تعديل امر", ".تعديل رد", ".كل الاوامر", ".تعديل حقوق", ".تعديل حقوقي", ".تعديل حزمة", ".تعديل ملصق", ".معلومات هبهبية", ".سحب اشراف", ".منع امر", ".منع منع", ".فك منع امر"}
+			twcs := []string{".فك ميوت", ".تعديل امر", ".تعديل رد", ".تعديل حقوق", ".تعديل حقوقي", ".تعديل حزمة", ".تعديل ملصق", ".معلومات هبهبية", ".سحب اشراف", ".منع امر", ".منع منع", ".فك منع امر"}
 			isTwoWord := false
 			for _, twc := range twcs {
 				if strings.HasPrefix(trimmed, twc+" ") {
@@ -786,6 +839,9 @@ func editAlias(ctx *BotContext) {
 }
 
 func editOutput(ctx *BotContext) {
+	if !isAllowedUser(ctx) {
+		return
+	}
 	if len(ctx.Text) <= 10 {
 		sendMessage(ctx, "اكتب الرد الجديد!")
 		return
@@ -848,7 +904,7 @@ func editOutput(ctx *BotContext) {
 	if strings.HasPrefix(newOutput, ".") {
 		var foundExplicitCmd string
 		var remainingText string
-		twcs := []string{".فك ميوت", ".تعديل امر", ".تعديل رد", ".كل الاوامر", ".تعديل حقوق", ".تعديل حقوقي", ".تعديل حزمة", ".تعديل ملصق", ".معلومات هبهبية", ".سحب اشراف", ".منع امر", ".منع منع", ".فك منع امر"}
+		twcs := []string{".فك ميوت", ".تعديل امر", ".تعديل رد", ".تعديل حقوق", ".تعديل حقوقي", ".تعديل حزمة", ".تعديل ملصق", ".معلومات هبهبية", ".سحب اشراف", ".منع امر", ".منع منع", ".فك منع امر"}
 		for _, twc := range twcs {
 			if strings.HasPrefix(newOutput, twc+" ") {
 				foundExplicitCmd = twc
@@ -1350,8 +1406,8 @@ func baymax(ctx *BotContext) {
 	text := strings.TrimSpace(ctx.Text)
 	if text == ".baymax sticker" || text == ".buymax sticker" {
 		uMsg := UnwrapMessage(ctx.Event.Message)
-		if uMsg != nil {
-			quotedMsg := ctx.Event.Message.GetExtendedTextMessage().GetContextInfo().GetQuotedMessage()
+		if uMsg != nil && uMsg.GetExtendedTextMessage() != nil {
+			quotedMsg := uMsg.GetExtendedTextMessage().GetContextInfo().GetQuotedMessage()
 			if quotedMsg != nil && quotedMsg.GetStickerMessage() != nil {
 				data, err := ctx.Client.Download(context.Background(), quotedMsg.GetStickerMessage())
 				if err == nil {
@@ -1409,13 +1465,14 @@ func showCommands(ctx *BotContext) {
 ====================
 
 [ 1. التفعيل، الإدارة والحماية ]
+.اوامر : عرض هذا الدليل الشامل لجميع أوامر البوت
 .baymax أو .buymax : تفعيل البوت في القروب
 .bot off : تعطيل البوت في القروب
 .حماية : حماية أدمن معين (بالرد عليه)؛ إذا انطرد أو انسحب إشرافه ينسحب إشراف الكل
 .طرد : طرد عضو (بالرد على رسالته)
 .ميوت / .فك ميوت : كتم عضو أو فك كتمه (بالرد على رسالته)
 .اشراف / .سحب اشراف : ترقية عضو لأدمن أو سحب الإشراف (بالرد)
-.حذف / .delete : حذف رسالة (بالرد عليها)
+.حذف [عدد] / .delete : حذف رسالة بالرد عليها، أو حذف آخر N رسالة في القروب أو لشخص بالرد/المنشن
 .قفل / .فتح : قفل أو فتح القروب
 .كومنت / .فك كومنت : منع الأعضاء من الإرسال أو السماح لهم
 .استقبال [نص] : تعيين رسالة ترحيب للأعضاء الجدد (أو بدون نص لإلغائها)
@@ -1464,7 +1521,8 @@ func showCommands(ctx *BotContext) {
 .اسم pdf [اسم] : تغيير اسم ملف PDF
 
 [ 7. الألعاب ويوغي يو ]
-.اكيناتور : لعبة المارد السحري أكيناتور
+.القائمة : قائمة ألعاب القروب (أونو، إكس أو، كونكت 4، المشنقة...) و .اوامر اللعبة للمساعدة
+.اكيناتور أو .مارد : لعبة المارد السحري أكيناتور
 .روليت : لعبة الروليت
 .حوم / .دخول / .بدء : لعبة الحوم
 .ميتا ماستر أو .ميتا : استعراض ديكات وتصنيفات Master Duel Meta
@@ -1600,11 +1658,12 @@ func revokeMessagesFast(ctx *BotContext, items []revokeItem) {
 
 func handleDeleteMsgOrHebebia(ctx *BotContext) {
 	parts := strings.Fields(ctx.Text)
+	uMsg := UnwrapMessage(ctx.Event.Message)
 
-	if ctx.Event.Message.GetExtendedTextMessage() != nil {
-		ctxInfo := ctx.Event.Message.GetExtendedTextMessage().GetContextInfo()
+	if uMsg != nil && uMsg.GetExtendedTextMessage() != nil {
+		ctxInfo := uMsg.GetExtendedTextMessage().GetContextInfo()
 		if ctxInfo.GetStanzaID() != "" {
-			if !store.IsAllowed(getLID(ctx, ctx.Sender)) && !ctx.Event.Info.IsFromMe {
+			if !isAllowedUser(ctx) {
 				return
 			}
 			count := 1
@@ -1635,7 +1694,7 @@ func handleDeleteMsgOrHebebia(ctx *BotContext) {
 			go revokeMessagesFast(ctx, items)
 			return
 		} else if len(ctxInfo.GetMentionedJID()) > 0 {
-			if !store.IsAllowed(getLID(ctx, ctx.Sender)) && !ctx.Event.Info.IsFromMe {
+			if !isAllowedUser(ctx) {
 				return
 			}
 			count := 1
@@ -1667,7 +1726,7 @@ func handleDeleteMsgOrHebebia(ctx *BotContext) {
 	// .حذف <N> بدون ريبلاي أو منشن: حذف آخر N رسالة في القروب بسرعة
 	if len(parts) > 1 {
 		if count, err := strconv.Atoi(parts[1]); err == nil && count > 0 {
-			if store.IsAllowed(getLID(ctx, ctx.Sender)) || ctx.Event.Info.IsFromMe {
+			if isAllowedUser(ctx) {
 				history := store.GetHistory(ctx.ChatID.String())
 				if len(history) > 0 {
 					var items []revokeItem
@@ -2204,6 +2263,9 @@ func reactMessage(ctx *BotContext) {
 }
 
 func closeGroup(ctx *BotContext) {
+	if !isAllowedUser(ctx) {
+		return
+	}
 	if !strings.HasSuffix(ctx.ChatID.String(), "@g.us") {
 		sendMessage(ctx, "هذا الأمر للقروبات فقط!")
 		return
@@ -2217,6 +2279,9 @@ func closeGroup(ctx *BotContext) {
 }
 
 func openGroup(ctx *BotContext) {
+	if !isAllowedUser(ctx) {
+		return
+	}
 	if !strings.HasSuffix(ctx.ChatID.String(), "@g.us") {
 		sendMessage(ctx, "هذا الأمر للقروبات فقط!")
 		return
@@ -2230,6 +2295,9 @@ func openGroup(ctx *BotContext) {
 }
 
 func getGroupLink(ctx *BotContext) {
+	if !isAllowedUser(ctx) {
+		return
+	}
 	if !strings.HasSuffix(ctx.ChatID.String(), "@g.us") {
 		sendMessage(ctx, "هذا الأمر للقروبات فقط!")
 		return
@@ -2243,6 +2311,9 @@ func getGroupLink(ctx *BotContext) {
 }
 
 func revokeGroupLink(ctx *BotContext) {
+	if !isAllowedUser(ctx) {
+		return
+	}
 	if !strings.HasSuffix(ctx.ChatID.String(), "@g.us") {
 		sendMessage(ctx, "هذا الأمر للقروبات فقط!")
 		return
@@ -2256,6 +2327,9 @@ func revokeGroupLink(ctx *BotContext) {
 }
 
 func setGroupPic(ctx *BotContext) {
+	if !isAllowedUser(ctx) {
+		return
+	}
 	if !strings.HasSuffix(ctx.ChatID.String(), "@g.us") {
 		sendMessage(ctx, "هذا الأمر للقروبات فقط!")
 		return

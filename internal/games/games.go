@@ -141,7 +141,7 @@ func HandleGameCommand(ctx *commands.BotContext) bool {
 
 	g := getGame(chatID)
 
-	if text == ".اوامر" {
+	if text == ".اوامر اللعبة" {
 		if g == nil {
 			safeSend(ctx, "مافي لعبة شغالة.")
 			return true

@@ -526,10 +526,6 @@ func eventHandler(client *whatsmeow.Client, evt interface{}) {
 			}
 		}
 
-		if !store.IsAllowed(senderID) && !v.Info.IsFromMe {
-			goto CommandHandling
-		}
-
 		if games.HandleGameCommand(ctx) {
 			return
 		}
