@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"os"
 	"os/exec"
+	"runtime/debug"
 	"strconv"
 	"strings"
 	"time"
@@ -46,6 +47,33 @@ func ffprobeBin() string {
 
 func appendCookiesIfPresent(args []string) []string {
 	if info, err := os.Stat("cookies.txt"); err == nil && info.Size() > 10 {
+		// Ensure cookies.txt has no accidental leading spaces from env vars
+		if data, rErr := os.ReadFile("cookies.txt"); rErr == nil {
+			lines := strings.Split(strings.ReplaceAll(string(data), "\r\n", "\n"), "\n")
+			needsClean := false
+			for _, l := range lines {
+				if len(l) > 0 && (l[0] == ' ' || l[0] == '\t') {
+					needsClean = true
+					break
+				}
+			}
+			if needsClean {
+				var clean []string
+				for _, l := range lines {
+					t := strings.TrimSpace(l)
+					if t == "" {
+						continue
+					}
+					if !strings.HasPrefix(t, "#") && strings.Count(t, "\t") < 6 {
+						if f := strings.Fields(t); len(f) >= 7 {
+							t = strings.Join(f[:7], "\t")
+						}
+					}
+					clean = append(clean, t)
+				}
+				_ = os.WriteFile("cookies.txt", []byte(strings.Join(clean, "\n")+"\n"), 0644)
+			}
+		}
 		return append([]string{"--cookies", "cookies.txt"}, args...)
 	}
 	return args
@@ -66,6 +94,28 @@ func extractJSONLine(out []byte) string {
 	return ""
 }
 
+func extractYtDlpError(out []byte) string {
+	var errs []string
+	for _, line := range strings.Split(string(out), "\n") {
+		t := strings.TrimSpace(line)
+		if strings.HasPrefix(t, "ERROR:") {
+			errs = append(errs, t)
+		}
+	}
+	if len(errs) > 0 {
+		msg := strings.Join(errs, "\n")
+		if len(msg) > 300 {
+			return msg[:300]
+		}
+		return msg
+	}
+	s := strings.TrimSpace(string(out))
+	if len(s) > 300 {
+		return s[len(s)-300:]
+	}
+	return s
+}
+
 func HandleDownloadCommand(ctx *BotContext) bool {
 	text := strings.TrimSpace(ctx.Text)
 
@@ -80,7 +130,7 @@ func HandleDownloadCommand(ctx *BotContext) bool {
 		if !isHTTPURL(query) {
 			target = "ytsearch1:" + query
 		}
-		sendMessage(ctx, "جاري البحث...")
+		sendMessage(ctx, resolveCustomOutput(ctx, ".اغنية", "جاري البحث..."))
 
 		go func() {
 			yt := ytDlpBin()
@@ -96,14 +146,13 @@ func HandleDownloadCommand(ctx *BotContext) bool {
 				if json2 := extractJSONLine(out2); json2 != "" {
 					jsonStr = json2
 					errS = err2
+				} else if jsonStr == "" {
+					out = out2
 				}
 			}
 
 			if jsonStr == "" {
-				errMsg := strings.TrimSpace(string(out))
-				if len(errMsg) > 250 {
-					errMsg = errMsg[:250]
-				}
+				errMsg := extractYtDlpError(out)
 				if errMsg != "" {
 					sendMessage(ctx, "لم يتم العثور على الأغنية أو تعذر جلبها:\n"+errMsg)
 				} else {
@@ -154,7 +203,7 @@ func HandleDownloadCommand(ctx *BotContext) bool {
 		if !isHTTPURL(target) {
 			target = "ytsearch1:" + target
 		}
-		sendMessage(ctx, "جاري التنزيل...")
+		sendMessage(ctx, resolveCustomOutput(ctx, ".تحميل", "جاري التنزيل..."))
 		go processDownload(ctx, target, "video")
 		return true
 	}
@@ -169,7 +218,6 @@ func runYtDlp(args []string) ([]byte, error) {
 	if err == nil {
 		return out, nil
 	}
-	// Fallback without android,web client (e.g. for TikTok/IG/X or if YouTube client arg fails)
 	plain := appendCookiesIfPresent(args)
 	out2, err2 := exec.Command(yt, plain...).CombinedOutput()
 	if err2 == nil {
@@ -191,6 +239,7 @@ func ensureWhatsAppMP4(rawPath string, finalPath string) (string, error) {
 	isCompatVideo := strings.Contains(vInfo, "h264") && strings.Contains(vInfo, "yuv420p")
 	isCompatAudio := aInfo == "" || strings.Contains(aInfo, "aac")
 
+	// Fast zero-reencode remux if already H.264 + AAC (uses minimal RAM)
 	if isCompatVideo && isCompatAudio {
 		if err := exec.Command(ff, "-y", "-i", rawPath, "-c", "copy", "-movflags", "+faststart", finalPath).Run(); err == nil {
 			if st, err := os.Stat(finalPath); err == nil && st.Size() > 0 {
@@ -200,12 +249,33 @@ func ensureWhatsAppMP4(rawPath string, finalPath string) (string, error) {
 		return rawPath, nil
 	}
 
-	// Re-encode to H.264 + AAC yuv420p for 100% WhatsApp Android/iOS compatibility
-	cmd := exec.Command(ff, "-y", "-i", rawPath, "-threads", "2", "-c:v", "libx264", "-preset", "veryfast", "-crf", "24", "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "128k", "-movflags", "+faststart", finalPath)
-	if out, err := cmd.CombinedOutput(); err != nil {
-		return "", fmt.Errorf("%v: %s", err, string(out))
+	// Only transcode with strict low-RAM settings if file is <= 18MB (to never OOM 512MB Render)
+	if st, err := os.Stat(rawPath); err == nil && st.Size() <= 18*1024*1024 {
+		cmd := exec.Command(ff,
+			"-y", "-i", rawPath,
+			"-threads", "1",
+			"-vf", "scale='min(480,iw)':-2",
+			"-c:v", "libx264", "-preset", "ultrafast", "-crf", "26",
+			"-x264-params", "rc-lookahead=5:sync-lookahead=0:bframes=0",
+			"-pix_fmt", "yuv420p",
+			"-c:a", "aac", "-b:a", "96k",
+			"-movflags", "+faststart",
+			finalPath,
+		)
+		if _, err := cmd.CombinedOutput(); err == nil {
+			if st2, err2 := os.Stat(finalPath); err2 == nil && st2.Size() > 0 {
+				return finalPath, nil
+			}
+		}
 	}
-	return finalPath, nil
+
+	// Fallback: remux container cleanly with faststart
+	if err := exec.Command(ff, "-y", "-i", rawPath, "-c", "copy", "-movflags", "+faststart", finalPath).Run(); err == nil {
+		if st, err := os.Stat(finalPath); err == nil && st.Size() > 0 {
+			return finalPath, nil
+		}
+	}
+	return rawPath, nil
 }
 
 func processDownload(ctx *BotContext, url string, mode string) {
@@ -214,6 +284,7 @@ func processDownload(ctx *BotContext, url string, mode string) {
 		for _, ext := range []string{".mp4", "_wa.mp4", ".mp3", ".webm", ".m4a", ".mkv"} {
 			os.Remove(tmpFile + ext)
 		}
+		debug.FreeOSMemory()
 	}()
 
 	ff := ffmpegBin()
@@ -226,11 +297,11 @@ func processDownload(ctx *BotContext, url string, mode string) {
 		waFile := tmpFile + "_wa.mp4"
 		args := []string{
 			"--ffmpeg-location", ff,
-			"-N", "4",
+			"--max-filesize", "40M",
 			"--no-warnings",
 			"--no-playlist",
 			"--no-check-certificate",
-			"-f", "bestvideo[vcodec^=avc1][height<=720]+bestaudio[acodec^=mp4a]/best[vcodec^=avc1][height<=720]/bestvideo[height<=720]+bestaudio/best[height<=720]/best",
+			"-f", "bestvideo[vcodec^=avc1][height<=480][ext=mp4]+bestaudio[acodec^=mp4a][ext=m4a]/best[vcodec^=avc1][height<=720][ext=mp4]/best[ext=mp4][filesize<40M]/best[height<=480]/best",
 			"--merge-output-format", "mp4",
 			url,
 			"-o", rawFile,
@@ -248,7 +319,7 @@ func processDownload(ctx *BotContext, url string, mode string) {
 		finalFile = tmpFile + ".mp3"
 		args := []string{
 			"--ffmpeg-location", ff,
-			"-N", "4",
+			"--max-filesize", "30M",
 			"--no-warnings",
 			"--no-playlist",
 			"--no-check-certificate",
@@ -267,12 +338,18 @@ func processDownload(ctx *BotContext, url string, mode string) {
 		} else if strings.Contains(string(out), "Sign in to confirm") || strings.Contains(string(out), "HTTP Error 403") || strings.Contains(string(out), "blocked") {
 			sendMessage(ctx, "تم حظر تحميل هذا الرابط مؤقتاً من قبل الموقع. جرب رابط آخر.")
 		} else {
-			outStr := string(out)
-			if len(outStr) > 300 {
-				outStr = outStr[:300]
-			}
-			sendMessage(ctx, "حدث خطأ أثناء التحميل:\n"+outStr)
+			sendMessage(ctx, "حدث خطأ أثناء التحميل:\n"+extractYtDlpError(out))
 		}
+		return
+	}
+
+	st, err := os.Stat(finalFile)
+	if err != nil || st.Size() == 0 {
+		sendMessage(ctx, "فشل العثور على الملف بعد التحميل (قد يكون حجمه أكبر من الحد المسموح 40MB).")
+		return
+	}
+	if st.Size() > 45*1024*1024 {
+		sendMessage(ctx, "حجم الفيديو كبير جداً لسيرفر الذاكرة المحدودة (أكثر من 45MB).")
 		return
 	}
 
@@ -287,6 +364,8 @@ func processDownload(ctx *BotContext, url string, mode string) {
 	} else {
 		err = sendAudioData(ctx, data)
 	}
+	data = nil
+	debug.FreeOSMemory()
 
 	if err != nil {
 		sendMessage(ctx, fmt.Sprintf("فشل إرسال الملف. الخطأ: %v", err))

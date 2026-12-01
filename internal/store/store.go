@@ -122,8 +122,8 @@ func AddToHistory(chat string, id string, sender string) {
 	historyMutex.Lock()
 	defer historyMutex.Unlock()
 	ChatHistory[chat] = append(ChatHistory[chat], MsgInfo{ID: id, Sender: sender})
-	if len(ChatHistory[chat]) > 1000 {
-		ChatHistory[chat] = ChatHistory[chat][100:] // Keep recent 900
+	if len(ChatHistory[chat]) > 300 {
+		ChatHistory[chat] = ChatHistory[chat][len(ChatHistory[chat])-250:]
 	}
 }
 

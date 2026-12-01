@@ -147,8 +147,8 @@ func AddMessage(chatID string, msg *events.Message) {
 	defer msgMutex.Unlock()
 	msgs := MessageStore[chatID]
 	msgs = append(msgs, msg)
-	if len(msgs) > 1000 {
-		msgs = msgs[1:]
+	if len(msgs) > 200 {
+		msgs = msgs[len(msgs)-150:]
 	}
 	MessageStore[chatID] = msgs
 }
@@ -892,6 +892,8 @@ func editAlias(ctx *BotContext) {
 					"تم رفع المشرف":   ".اشراف",
 					"تم قفل القروب":   ".قفل",
 					"تم فتح القروب":   ".فتح",
+					"جاري التنزيل":    ".تحميل",
+					"جاري البحث":      ".اغنية",
 				}
 				for def, cmd := range defaultMap {
 					if strings.Contains(quotedText, def) {
@@ -930,6 +932,9 @@ func editAlias(ctx *BotContext) {
 			oldCmd = "." + oldCmd
 		}
 		saveAlias(ctx, oldCmd, newCmd)
+		if existing := resolveCustomOutput(ctx, newCmd, ""); existing != "" {
+			saveCustomOutput(ctx, oldCmd, existing)
+		}
 		sendMessage(ctx, "تم تغيير اسم الأمر من "+oldCmd+" إلى "+newCmd+" بنجاح! (الأمر القديم والجديد كلاهما شغال)")
 	} else {
 		sendMessage(ctx, "رد على رسالة البوت واكتب: .تعديل امر (الأمر الجديد)\nأو اكتب: .تعديل امر .baymax .bay")
@@ -960,6 +965,9 @@ func editOutput(ctx *BotContext) {
 		}
 		if foundExplicitCmd != "" && remainingText != "" {
 			saveCustomOutput(ctx, foundExplicitCmd, remainingText)
+			if canon := resolveAlias(ctx, foundExplicitCmd); canon != foundExplicitCmd {
+				saveCustomOutput(ctx, canon, remainingText)
+			}
 			sendMessage(ctx, "تم تغيير رد الأمر "+foundExplicitCmd+" بنجاح!")
 			return
 		}
@@ -967,13 +975,17 @@ func editOutput(ctx *BotContext) {
 		fields := strings.Fields(newOutput)
 		if len(fields) >= 2 {
 			explicitCmd := strings.ToLower(fields[0])
+			canonicalCmd := resolveAlias(ctx, explicitCmd)
 			idx := strings.Index(newOutput, fields[0])
 			rest := strings.TrimSpace(newOutput[idx+len(fields[0]):])
 			if rest != "" {
 				saveCustomOutput(ctx, explicitCmd, rest)
-				if explicitCmd == ".baymax" {
+				if canonicalCmd != explicitCmd {
+					saveCustomOutput(ctx, canonicalCmd, rest)
+				}
+				if canonicalCmd == ".baymax" {
 					saveCustomOutput(ctx, ".buymax", rest)
-				} else if explicitCmd == ".buymax" {
+				} else if canonicalCmd == ".buymax" {
 					saveCustomOutput(ctx, ".baymax", rest)
 				}
 				sendMessage(ctx, "تم تغيير رد الأمر "+explicitCmd+" بنجاح!")

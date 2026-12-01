@@ -959,6 +959,25 @@ func startRenderServer() {
 	http.ListenAndServe(":"+port, nil)
 }
 
+func sanitizeNetscapeCookies(raw string) string {
+	lines := strings.Split(strings.ReplaceAll(raw, "\r\n", "\n"), "\n")
+	var out []string
+	for _, line := range lines {
+		t := strings.TrimSpace(line)
+		if t == "" {
+			continue
+		}
+		if !strings.HasPrefix(t, "#") && strings.Count(t, "\t") < 6 {
+			fields := strings.Fields(t)
+			if len(fields) >= 7 {
+				t = strings.Join(fields[:7], "\t")
+			}
+		}
+		out = append(out, t)
+	}
+	return strings.Join(out, "\n") + "\n"
+}
+
 func main() {
 	// Generate cookies.txt from Render Environment Variable
 	ytCookies := os.Getenv("COOKIES_TXT")
@@ -966,7 +985,8 @@ func main() {
 		ytCookies = os.Getenv("YOUTUBE_COOKIES")
 	}
 	if ytCookies != "" {
-		err := os.WriteFile("cookies.txt", []byte(ytCookies), 0644)
+		cleanCookies := sanitizeNetscapeCookies(ytCookies)
+		err := os.WriteFile("cookies.txt", []byte(cleanCookies), 0644)
 		if err == nil {
 			fmt.Println("YouTube cookies generated from Environment Variable!")
 		}
