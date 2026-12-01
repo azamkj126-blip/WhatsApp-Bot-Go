@@ -158,4 +158,7 @@ func TestPixelArtAndPencilSketch(t *testing.T) {
 	if q := extractWikiQuery(".ويكيبيديا الذكاء الاصطناعي"); q != "الذكاء الاصطناعي" {
 		t.Fatalf("unexpected wiki query: %q", q)
 	}
+	if got := stripSyncedTimestamps("[00:12.34] Hello\n[01:02.00] World"); got != "Hello\nWorld" {
+		t.Fatalf("unexpected stripped lyrics: %q", got)
+	}
 }
