@@ -928,7 +928,7 @@ func startRenderServer() {
 		}
 
 		waCheckMu.Lock()
-		res, err := client.IsOnWhatsApp([]string{"+" + cleanDigits})
+		res, err := client.IsOnWhatsApp(r.Context(), []string{"+" + cleanDigits})
 		waCheckMu.Unlock()
 
 		if err != nil {
