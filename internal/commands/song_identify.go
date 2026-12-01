@@ -6,7 +6,10 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"os"
 	"os/exec"
+	"path/filepath"
+	"runtime/debug"
 	"strings"
 	"time"
 
@@ -18,22 +21,26 @@ import (
 	"google.golang.org/protobuf/proto"
 )
 
-func extractAudioSegmentWAV(media []byte, startSec int, durSec int) ([]byte, error) {
+// Serialize song fingerprinting so Render's 512MB RAM container never runs concurrent ffmpeg/FFT spikes.
+var songIdentifySem = make(chan struct{}, 1)
+
+func extractAudioSegmentFromFile(inputPath string, startSec int, durSec int) ([]byte, error) {
 	ff := ffmpegBin()
 	args := []string{
+		"-threads", "1",
 		"-hide_banner", "-loglevel", "error",
 	}
 	if startSec > 0 {
 		args = append(args, "-ss", fmt.Sprintf("%d", startSec))
 	}
 	args = append(args,
-		"-i", "pipe:0",
+		"-i", inputPath,
 		"-t", fmt.Sprintf("%d", durSec),
-		"-vn", "-ar", "16000", "-ac", "1", "-c:a", "pcm_s16le",
+		"-vn", "-sn", "-dn",
+		"-ar", "16000", "-ac", "1", "-c:a", "pcm_s16le",
 		"-f", "wav", "pipe:1",
 	)
 	cmd := exec.Command(ff, args...)
-	cmd.Stdin = bytes.NewReader(media)
 	var out bytes.Buffer
 	cmd.Stdout = &out
 	if err := cmd.Run(); err != nil || out.Len() < 1000 {
@@ -42,24 +49,28 @@ func extractAudioSegmentWAV(media []byte, startSec int, durSec int) ([]byte, err
 	return out.Bytes(), nil
 }
 
-func recognizeSongBytes(ctx context.Context, rawMedia []byte) (*models.ResponseTrack, error) {
+func recognizeSongFromFile(ctx context.Context, inputPath string) (*models.ResponseTrack, error) {
 	client := goshazam.New(
 		goshazam.WithLanguage("en"),
 		goshazam.WithEndpointCountry("US"),
 		goshazam.WithTimeout(20*time.Second),
 	)
 
-	// Try 0-12s first, then 12-24s if intro had silence/dialogue
+	// Try 0-10s first, then 12-22s if intro had silence/dialogue
 	for _, offset := range []int{0, 12} {
-		wavBytes, err := extractAudioSegmentWAV(rawMedia, offset, 12)
+		wavBytes, err := extractAudioSegmentFromFile(inputPath, offset, 10)
 		if err != nil {
 			continue
 		}
 		seg, err := audio.DecodeWAVBytes(wavBytes)
+		wavBytes = nil
 		if err != nil || seg == nil {
+			debug.FreeOSMemory()
 			continue
 		}
 		res, err := client.RecognizeAudio(ctx, seg)
+		seg = nil
+		debug.FreeOSMemory()
 		if err == nil && res != nil && len(res.Matches) > 0 && res.Track != nil {
 			return res, nil
 		}
@@ -143,7 +154,6 @@ func formatSongResult(track *models.TrackInfo) (caption string, coverURL string)
 func HandleIdentifySong(ctx *BotContext) {
 	rawMedia, ok := extractQuotedAudioOrVideo(ctx)
 	if !ok {
-		// Also check AudioStickerMessage if user replied to a video/audio sticker
 		uMsg := UnwrapMessage(ctx.Event.Message)
 		if uMsg != nil && uMsg.GetExtendedTextMessage() != nil && uMsg.GetExtendedTextMessage().GetContextInfo() != nil {
 			quoted := UnwrapMessage(uMsg.GetExtendedTextMessage().GetContextInfo().GetQuotedMessage())
@@ -161,8 +171,32 @@ func HandleIdentifySong(ctx *BotContext) {
 		return
 	}
 
+	if len(rawMedia) > 45*1024*1024 {
+		rawMedia = nil
+		debug.FreeOSMemory()
+		sendMessage(ctx, "حجم المقطع كبير جداً للتحليل على السيرفر (أكثر من 45MB).")
+		return
+	}
+
+	tmpPath := filepath.Join(os.TempDir(), fmt.Sprintf("song_in_%d.bin", time.Now().UnixNano()))
+	if err := os.WriteFile(tmpPath, rawMedia, 0600); err != nil {
+		rawMedia = nil
+		debug.FreeOSMemory()
+		sendMessage(ctx, "فشل تجهيز الملف الصوتي.")
+		return
+	}
+	// Release media slice from Go heap BEFORE running ffmpeg/FFT
+	rawMedia = nil
+	debug.FreeOSMemory()
+
 	go func() {
-		res, err := recognizeSongBytes(context.Background(), rawMedia)
+		defer os.Remove(tmpPath)
+		defer debug.FreeOSMemory()
+
+		songIdentifySem <- struct{}{}
+		res, err := recognizeSongFromFile(context.Background(), tmpPath)
+		<-songIdentifySem
+
 		if err != nil || res == nil || res.Track == nil {
 			sendMessage(ctx, "ما قدرت أتعرف على الأغنية من هذا المقطع. تأكد إن الموسيقى واضحة لمدة لا تقل عن 5 ثوانٍ بدون ضوضاء عالية.")
 			return
