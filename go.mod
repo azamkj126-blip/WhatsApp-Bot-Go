@@ -1,6 +1,6 @@
 module whatsapp-bot
 
-go 1.26.0
+go 1.26.2
 
 require (
 	github.com/bregydoc/gtranslate v0.0.0-20200913051839-1bd07f6c1fc5
@@ -13,6 +13,7 @@ require (
 require (
 	filippo.io/edwards25519 v1.2.0 // indirect
 	github.com/PuerkitoBio/goquery v1.13.0 // indirect
+	github.com/alexgorbatchev/goshazam v0.8.1 // indirect
 	github.com/andybalholm/cascadia v1.3.4 // indirect
 	github.com/beeper/argo-go v1.1.2 // indirect
 	github.com/bitly/go-simplejson v0.5.1 // indirect

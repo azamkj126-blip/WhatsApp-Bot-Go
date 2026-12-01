@@ -283,16 +283,25 @@ func ensureWhatsAppMP4(rawPath string, finalPath string) (string, error) {
 	aInfo := strings.ToLower(strings.TrimSpace(string(aOut)))
 
 	isCompatVideo := strings.Contains(vInfo, "h264") && strings.Contains(vInfo, "yuv420p")
-	isCompatAudio := aInfo == "" || strings.Contains(aInfo, "aac")
+	isCompatAudio := aInfo != "" && strings.Contains(aInfo, "aac")
 
-	// Fast zero-reencode remux if already H.264 + AAC (uses minimal RAM)
-	if isCompatVideo && isCompatAudio {
+	// Fast zero-reencode remux if already H.264 + AAC
+	if isCompatVideo && (isCompatAudio || aInfo == "") {
 		if err := exec.Command(ff, "-y", "-i", rawPath, "-c", "copy", "-movflags", "+faststart", finalPath).Run(); err == nil {
 			if st, err := os.Stat(finalPath); err == nil && st.Size() > 0 {
 				return finalPath, nil
 			}
 		}
 		return rawPath, nil
+	}
+
+	// Fast video-copy + AAC audio transcode when H.264 video has Opus/MP3/Vorbis audio (any file size)
+	if isCompatVideo && !isCompatAudio {
+		if _, err := exec.Command(ff, "-y", "-i", rawPath, "-c:v", "copy", "-c:a", "aac", "-b:a", "128k", "-movflags", "+faststart", finalPath).CombinedOutput(); err == nil {
+			if st, err := os.Stat(finalPath); err == nil && st.Size() > 0 {
+				return finalPath, nil
+			}
+		}
 	}
 
 	// Low-RAM transcode to baseline/main H.264 + AAC yuv420p for <= 25MB files
@@ -316,13 +325,29 @@ func ensureWhatsAppMP4(rawPath string, finalPath string) (string, error) {
 		}
 	}
 
-	// Fallback: remux container cleanly with faststart
-	if err := exec.Command(ff, "-y", "-i", rawPath, "-c", "copy", "-movflags", "+faststart", finalPath).Run(); err == nil {
+	// Fallback: remux container cleanly with faststart (and ensure AAC if audio isn't AAC)
+	remuxArgs := []string{"-y", "-i", rawPath, "-c:v", "copy"}
+	if aInfo != "" && !strings.Contains(aInfo, "aac") {
+		remuxArgs = append(remuxArgs, "-c:a", "aac", "-b:a", "128k")
+	} else {
+		remuxArgs = append(remuxArgs, "-c:a", "copy")
+	}
+	remuxArgs = append(remuxArgs, "-movflags", "+faststart", finalPath)
+	if err := exec.Command(ff, remuxArgs...).Run(); err == nil {
 		if st, err := os.Stat(finalPath); err == nil && st.Size() > 0 {
 			return finalPath, nil
 		}
 	}
 	return rawPath, nil
+}
+
+func hasAudioStream(path string) bool {
+	fp := ffprobeBin()
+	out, err := exec.Command(fp, "-v", "error", "-select_streams", "a:0", "-show_entries", "stream=codec_type", "-of", "csv=p=0", path).Output()
+	if err != nil {
+		return true // don't false-reject if ffprobe itself failed
+	}
+	return strings.TrimSpace(string(out)) != ""
 }
 
 func processDownload(ctx *BotContext, url string, mode string) {
@@ -352,12 +377,35 @@ func processDownloadWithQuery(ctx *BotContext, url string, mode string, fallback
 			"--no-warnings",
 			"--no-playlist",
 			"--no-check-certificate",
-			"-f", "bestvideo[vcodec^=avc1][height<=480][ext=mp4]+bestaudio[acodec^=mp4a][ext=m4a]/best[vcodec^=avc1][height<=720][ext=mp4]/best[ext=mp4][filesize<40M]/best[height<=480]/best",
+			"-f", "bestvideo[vcodec^=avc1][height<=720]+bestaudio/bestvideo[height<=720]+bestaudio/best[vcodec^=avc1][acodec!=none][ext=mp4]/best[acodec!=none][vcodec!=none][ext=mp4]/best[acodec!=none][vcodec!=none]/best",
 			"--merge-output-format", "mp4",
 			url,
 			"-o", rawFile,
 		}
 		out, err = runYtDlp(args)
+		// Guard: if downloaded stream unexpectedly lacks audio, retry forcing combined audio+video stream
+		if err == nil && !hasAudioStream(rawFile) {
+			altRaw := tmpFile + "_alt.mp4"
+			altArgs := []string{
+				"--ffmpeg-location", ff,
+				"--max-filesize", "40M",
+				"--no-warnings",
+				"--no-playlist",
+				"--no-check-certificate",
+				"-f", "best[acodec!=none][vcodec!=none]/bestvideo+bestaudio",
+				"--merge-output-format", "mp4",
+				url,
+				"-o", altRaw,
+			}
+			if _, altErr := runYtDlp(altArgs); altErr == nil {
+				if stAlt, sErr := os.Stat(altRaw); sErr == nil && stAlt.Size() > 0 && hasAudioStream(altRaw) {
+					os.Remove(rawFile)
+					rawFile = altRaw
+				} else {
+					os.Remove(altRaw)
+				}
+			}
+		}
 		if err == nil {
 			converted, convErr := ensureWhatsAppMP4(rawFile, waFile)
 			if convErr != nil {

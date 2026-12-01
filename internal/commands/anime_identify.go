@@ -9,6 +9,7 @@ import (
 	"io"
 	"mime/multipart"
 	"net/http"
+	"net/url"
 	"os/exec"
 	"regexp"
 	"sort"
@@ -16,7 +17,9 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode"
 
+	"github.com/bregydoc/gtranslate"
 	"go.mau.fi/whatsmeow"
 	waProto "go.mau.fi/whatsmeow/binary/proto"
 )
@@ -24,28 +27,27 @@ import (
 var (
 	identifyHTTP = &http.Client{Timeout: 25 * time.Second}
 
-	reResultBlock   = regexp.MustCompile(`(?s)<div class="result(?:\s+(hidden))?">\s*<table class="resulttable">.*?</table>\s*</div>`)
-	reSimilarity    = regexp.MustCompile(`(?s)<div class="resultsimilarityinfo">([0-9.]+)%</div>`)
-	reRating        = regexp.MustCompile(`raw-rating="([0-9]+)"`)
-	reIndexTitle    = regexp.MustCompile(`title="Index #([0-9]+):\s*([^"]+)"`)
-	reResultTitle   = regexp.MustCompile(`(?s)<div class="resulttitle">(.*?)</div>`)
-	reContentCols   = regexp.MustCompile(`(?s)<div class="resultcontentcolumn">(.*?)</div>`)
-	reHref          = regexp.MustCompile(`href="(https?://[^"]+)"`)
-	reHTMLTag       = regexp.MustCompile(`<[^>]+>`)
-	reBrTag         = regexp.MustCompile(`(?i)<br\s*/?>`)
-	reMultiNewlines = regexp.MustCompile(`\n{2,}`)
+	reResultBlock = regexp.MustCompile(`(?s)<div class="result(?:\s+(hidden))?">\s*<table class="resulttable">.*?</table>\s*</div>`)
+	reSimilarity  = regexp.MustCompile(`(?s)<div class="resultsimilarityinfo">([0-9.]+)%</div>`)
+	reRating      = regexp.MustCompile(`raw-rating="([0-9]+)"`)
+	reIndexTitle  = regexp.MustCompile(`title="Index #([0-9]+):\s*([^"]+)"`)
+	reResultTitle = regexp.MustCompile(`(?s)<div class="resulttitle">(.*?)</div>`)
+	reContentCols = regexp.MustCompile(`(?s)<div class="resultcontentcolumn">(.*?)</div>`)
+	reHref        = regexp.MustCompile(`href="(https?://[^"]+)"`)
+	reHTMLTag     = regexp.MustCompile(`<[^>]+>`)
+	reBrTag       = regexp.MustCompile(`(?i)<br\s*/?>`)
 )
 
 type traceMoeResult struct {
 	Anilist struct {
-		ID      int    `json:"id"`
-		IDMal   int    `json:"idMal"`
-		IsAdult bool   `json:"isAdult"`
-		Format  string `json:"format"`
-		Status  string `json:"status"`
-		Episodes int   `json:"episodes"`
-		SiteURL string `json:"siteUrl"`
-		Title   struct {
+		ID       int    `json:"id"`
+		IDMal    int    `json:"idMal"`
+		IsAdult  bool   `json:"isAdult"`
+		Format   string `json:"format"`
+		Status   string `json:"status"`
+		Episodes int    `json:"episodes"`
+		SiteURL  string `json:"siteUrl"`
+		Title    struct {
 			Native  string `json:"native"`
 			Romaji  string `json:"romaji"`
 			English string `json:"english"`
@@ -58,10 +60,16 @@ type traceMoeResult struct {
 	Similarity float64     `json:"similarity"`
 }
 
+type animeTraceMatch struct {
+	Work      string
+	Character string
+}
+
 type animeTraceResp struct {
 	Code int `json:"code"`
 	Data []struct {
-		Character []struct {
+		NotConfident bool `json:"not_confident"`
+		Character    []struct {
 			Work      string `json:"work"`
 			Character string `json:"character"`
 		} `json:"character"`
@@ -79,6 +87,154 @@ type sauceNAOResult struct {
 	Creator    string
 	ExtraLines []string
 	Links      []string
+}
+
+type aniListMedia struct {
+	English  string
+	Romaji   string
+	Format   string
+	Episodes int
+	Chapters int
+	SiteURL  string
+}
+
+func containsCJK(s string) bool {
+	for _, r := range s {
+		if unicode.In(r, unicode.Han, unicode.Hiragana, unicode.Katakana, unicode.Hangul) {
+			return true
+		}
+	}
+	return false
+}
+
+func translateSafe(text, targetLang string) string {
+	text = strings.TrimSpace(text)
+	if text == "" {
+		return ""
+	}
+	res, err := gtranslate.TranslateWithParams(text, gtranslate.TranslationParams{
+		From: "auto",
+		To:   targetLang,
+	})
+	if err != nil {
+		return ""
+	}
+	return strings.TrimSpace(res)
+}
+
+func lookupAniList(query, mediaType string) *aniListMedia {
+	query = strings.TrimSpace(query)
+	if query == "" {
+		return nil
+	}
+	gql := `query($s:String,$t:MediaType){Media(search:$s,type:$t){title{english romaji} format episodes chapters siteUrl isAdult}}`
+	payload, _ := json.Marshal(map[string]any{
+		"query": gql,
+		"variables": map[string]any{
+			"s": query,
+			"t": mediaType,
+		},
+	})
+	req, err := http.NewRequest("POST", "https://graphql.anilist.co", bytes.NewReader(payload))
+	if err != nil {
+		return nil
+	}
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := identifyHTTP.Do(req)
+	if err != nil {
+		return nil
+	}
+	defer resp.Body.Close()
+
+	var parsed struct {
+		Data struct {
+			Media *struct {
+				IsAdult  bool   `json:"isAdult"`
+				Format   string `json:"format"`
+				Episodes int    `json:"episodes"`
+				Chapters int    `json:"chapters"`
+				SiteURL  string `json:"siteUrl"`
+				Title    struct {
+					English string `json:"english"`
+					Romaji  string `json:"romaji"`
+				} `json:"title"`
+			} `json:"Media"`
+		} `json:"data"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&parsed); err != nil || parsed.Data.Media == nil || parsed.Data.Media.IsAdult {
+		return nil
+	}
+	m := parsed.Data.Media
+	return &aniListMedia{
+		English:  strings.TrimSpace(m.Title.English),
+		Romaji:   strings.TrimSpace(m.Title.Romaji),
+		Format:   m.Format,
+		Episodes: m.Episodes,
+		Chapters: m.Chapters,
+		SiteURL:  m.SiteURL,
+	}
+}
+
+func lookupMangaDexByTitle(query string) (title, link string) {
+	query = strings.TrimSpace(query)
+	if query == "" {
+		return "", ""
+	}
+	u := "https://api.mangadex.org/manga?title=" + url.QueryEscape(query) + "&limit=1&contentRating%5B%5D=safe&contentRating%5B%5D=suggestive&order%5BfollowedCount%5D=desc"
+	resp, err := identifyHTTP.Get(u)
+	if err != nil {
+		return "", ""
+	}
+	defer resp.Body.Close()
+
+	var parsed struct {
+		Data []struct {
+			ID         string `json:"id"`
+			Attributes struct {
+				Title     map[string]string   `json:"title"`
+				AltTitles []map[string]string `json:"altTitles"`
+				Status    string              `json:"status"`
+				Year      int                 `json:"year"`
+			} `json:"attributes"`
+		} `json:"data"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&parsed); err != nil || len(parsed.Data) == 0 {
+		return "", ""
+	}
+	return pickMangaTitle(parsed.Data[0].Attributes), "https://mangadex.org/title/" + parsed.Data[0].ID
+}
+
+// resolveEnglishAndArabic converts any raw CJK or Latin title into crisp English + Arabic names.
+func resolveEnglishAndArabic(rawTitle, mediaType string) (enTitle, arTitle string, extra *aniListMedia) {
+	rawTitle = strings.TrimSpace(rawTitle)
+	if rawTitle == "" {
+		return "", "", nil
+	}
+
+	extra = lookupAniList(rawTitle, mediaType)
+	if extra != nil {
+		if extra.English != "" {
+			enTitle = extra.English
+		} else if extra.Romaji != "" {
+			enTitle = extra.Romaji
+		}
+	}
+
+	if enTitle == "" {
+		if containsCJK(rawTitle) {
+			if tr := translateSafe(rawTitle, "en"); tr != "" {
+				enTitle = tr
+			}
+		} else {
+			enTitle = rawTitle
+		}
+	}
+	if enTitle != "" {
+		arTitle = translateSafe(enTitle, "ar")
+	} else if containsCJK(rawTitle) {
+		arTitle = translateSafe(rawTitle, "ar")
+	}
+	return enTitle, arTitle, extra
 }
 
 func extractTargetMediaForIdentify(ctx *BotContext, allowVideo bool) ([]byte, string) {
@@ -146,7 +302,8 @@ func extractTargetMediaForIdentify(ctx *BotContext, allowVideo bool) ([]byte, st
 }
 
 func extractFirstVideoFrame(videoData []byte) []byte {
-	cmd := exec.Command("ffmpeg", "-hide_banner", "-loglevel", "error", "-i", "pipe:0", "-vframes", "1", "-f", "image2pipe", "-vcodec", "mjpeg", "pipe:1")
+	ff := ffmpegBin()
+	cmd := exec.Command(ff, "-hide_banner", "-loglevel", "error", "-i", "pipe:0", "-vframes", "1", "-f", "image2pipe", "-vcodec", "mjpeg", "pipe:1")
 	cmd.Stdin = bytes.NewReader(videoData)
 	var out bytes.Buffer
 	cmd.Stdout = &out
@@ -192,25 +349,26 @@ func formatTraceEpisode(ep interface{}) string {
 	}
 }
 
-func pickAnimeTitle(r traceMoeResult) (primary string, alt string) {
+func pickAnimeTitle(r traceMoeResult) (englishOrRomaji string, alt string) {
 	en := strings.TrimSpace(r.Anilist.Title.English)
 	ro := strings.TrimSpace(r.Anilist.Title.Romaji)
-	na := strings.TrimSpace(r.Anilist.Title.Native)
 
 	if en != "" {
-		primary = en
+		englishOrRomaji = en
 		if ro != "" && !strings.EqualFold(ro, en) {
 			alt = ro
 		}
 	} else if ro != "" {
-		primary = ro
-	} else {
-		primary = na
+		englishOrRomaji = ro
+	} else if na := strings.TrimSpace(r.Anilist.Title.Native); na != "" {
+		trEn, _, _ := resolveEnglishAndArabic(na, "ANIME")
+		if trEn != "" {
+			englishOrRomaji = trEn
+		} else {
+			englishOrRomaji = r.Filename
+		}
 	}
-	if primary == "" {
-		primary = r.Filename
-	}
-	return primary, alt
+	return englishOrRomaji, alt
 }
 
 func queryTraceMoe(imgData []byte, filename string) ([]traceMoeResult, error) {
@@ -257,58 +415,64 @@ func queryTraceMoe(imgData []byte, filename string) ([]traceMoeResult, error) {
 	return sfw, nil
 }
 
-func queryAnimeTrace(imgData []byte, filename string) []string {
-	var body bytes.Buffer
-	w := multipart.NewWriter(&body)
-	part, err := w.CreateFormFile("file", filename)
-	if err != nil {
-		return nil
-	}
-	_, _ = part.Write(imgData)
-	_ = w.WriteField("is_multi", "1")
-	_ = w.WriteField("model", "pre_stable")
-	_ = w.Close()
+func queryAnimeTraceConfident(imgData []byte, filename string) []animeTraceMatch {
+	for _, model := range []string{"animetrace_high_beta", "pre_stable"} {
+		var body bytes.Buffer
+		w := multipart.NewWriter(&body)
+		part, err := w.CreateFormFile("file", filename)
+		if err != nil {
+			continue
+		}
+		_, _ = part.Write(imgData)
+		_ = w.WriteField("is_multi", "1")
+		_ = w.WriteField("model", model)
+		_ = w.Close()
 
-	req, err := http.NewRequest("POST", "https://api.animetrace.com/v1/search", &body)
-	if err != nil {
-		return nil
-	}
-	req.Header.Set("Content-Type", w.FormDataContentType())
+		req, err := http.NewRequest("POST", "https://api.animetrace.com/v1/search", &body)
+		if err != nil {
+			continue
+		}
+		req.Header.Set("Content-Type", w.FormDataContentType())
 
-	resp, err := identifyHTTP.Do(req)
-	if err != nil {
-		return nil
-	}
-	defer resp.Body.Close()
+		resp, err := identifyHTTP.Do(req)
+		if err != nil {
+			continue
+		}
+		var parsed animeTraceResp
+		decErr := json.NewDecoder(resp.Body).Decode(&parsed)
+		resp.Body.Close()
+		if decErr != nil || parsed.Code != 0 {
+			continue
+		}
 
-	var parsed animeTraceResp
-	if err := json.NewDecoder(resp.Body).Decode(&parsed); err != nil || parsed.Code != 0 {
-		return nil
-	}
-
-	seen := make(map[string]bool)
-	var matches []string
-	for _, box := range parsed.Data {
-		for _, ch := range box.Character {
-			work := strings.TrimSpace(ch.Work)
-			name := strings.TrimSpace(ch.Character)
-			if work == "" && name == "" {
+		var out []animeTraceMatch
+		seen := make(map[string]bool)
+		for _, box := range parsed.Data {
+			// Skip unconfident random guesses completely
+			if box.NotConfident {
 				continue
 			}
-			line := work
-			if name != "" {
-				line = fmt.Sprintf("%s (%s)", work, name)
-			}
-			if !seen[line] {
-				seen[line] = true
-				matches = append(matches, line)
-				if len(matches) >= 3 {
-					return matches
+			for _, ch := range box.Character {
+				wName := strings.TrimSpace(ch.Work)
+				cName := strings.TrimSpace(ch.Character)
+				if wName == "" {
+					continue
+				}
+				key := wName + "|" + cName
+				if !seen[key] {
+					seen[key] = true
+					out = append(out, animeTraceMatch{Work: wName, Character: cName})
+					if len(out) >= 2 {
+						return out
+					}
 				}
 			}
 		}
+		if len(out) > 0 {
+			return out
+		}
 	}
-	return matches
+	return nil
 }
 
 func querySauceNAO(imgData []byte, filename string, dbs []int) ([]sauceNAOResult, error) {
@@ -441,7 +605,7 @@ func parseSauceNAOResults(pageHTML string) []sauceNAOResult {
 						i++
 					}
 					if len(chars) > 0 {
-						res.Characters = strings.Join(chars, "، ")
+						res.Characters = strings.Join(chars, ", ")
 					}
 				case strings.HasPrefix(lower, "creator:") || strings.HasPrefix(lower, "author(s):") || strings.HasPrefix(lower, "artist(s):"):
 					parts := strings.SplitN(line, ":", 2)
@@ -468,7 +632,6 @@ func parseSauceNAOResults(pageHTML string) []sauceNAOResult {
 			}
 		}
 
-		// Clean Creator header if resulttitle was actually "Creator: ..."
 		if strings.HasPrefix(strings.ToLower(res.Title), "creator:") && res.Creator != "" {
 			res.Title = ""
 		}
@@ -484,16 +647,21 @@ func parseSauceNAOResults(pageHTML string) []sauceNAOResult {
 	return results
 }
 
-func formatAnimeResultMessage(results []traceMoeResult, charHints []string, sauceFallback []sauceNAOResult) string {
-	if len(results) > 0 {
+func formatAnimeResultMessage(results []traceMoeResult, charHints []animeTraceMatch, sauceFallback []sauceNAOResult) string {
+	// Strict threshold: trace.moe matches below 78% are almost always random false positives
+	if len(results) > 0 && results[0].Similarity >= 0.78 {
 		best := results[0]
 		primary, alt := pickAnimeTitle(best)
+		arTitle := translateSafe(primary, "ar")
 		simPct := best.Similarity * 100
 
 		var sb strings.Builder
 		sb.WriteString(fmt.Sprintf("*الأنمي:* %s\n", primary))
+		if arTitle != "" && !strings.EqualFold(arTitle, primary) {
+			sb.WriteString(fmt.Sprintf("*الاسم بالعربي:* %s\n", arTitle))
+		}
 		if alt != "" {
-			sb.WriteString(fmt.Sprintf("*الاسم الياباني:* %s\n", alt))
+			sb.WriteString(fmt.Sprintf("*اسم آخر:* %s\n", alt))
 		}
 		if ep := formatTraceEpisode(best.Episode); ep != "" {
 			sb.WriteString(fmt.Sprintf("*الحلقة:* %s\n", ep))
@@ -511,94 +679,127 @@ func formatAnimeResultMessage(results []traceMoeResult, charHints []string, sauc
 			meta = append(meta, fmt.Sprintf("%d حلقة", best.Anilist.Episodes))
 		}
 		if len(meta) > 0 {
-			sb.WriteString(fmt.Sprintf("*النوع:* %s\n", strings.Join(meta, " • ")))
+			sb.WriteString(fmt.Sprintf("*التصنيف:* %s\n", strings.Join(meta, " • ")))
 		}
 		if len(charHints) > 0 {
-			sb.WriteString(fmt.Sprintf("*الشخصيات المحتملة:* %s\n", strings.Join(charHints, "، ")))
+			var names []string
+			for _, c := range charHints {
+				if c.Character != "" {
+					if tr := translateSafe(c.Character, "en"); tr != "" {
+						names = append(names, tr)
+					}
+				}
+			}
+			if len(names) > 0 {
+				sb.WriteString(fmt.Sprintf("*الشخصيات:* %s\n", strings.Join(names, "، ")))
+			}
 		}
 		if best.Anilist.SiteURL != "" {
 			sb.WriteString(fmt.Sprintf("*الرابط:* %s\n", best.Anilist.SiteURL))
 		}
+		return strings.TrimSpace(sb.String())
+	}
 
-		// Show 2nd candidate if confidence is below 88%
-		if simPct < 88 && len(results) > 1 {
-			alt2Title, _ := pickAnimeTitle(results[1])
-			alt2Ep := formatTraceEpisode(results[1].Episode)
-			sb.WriteString(fmt.Sprintf("\n_احتمال آخر:_ %s", alt2Title))
-			if alt2Ep != "" {
-				sb.WriteString(fmt.Sprintf(" (حلقة %s - %.1f%%)", alt2Ep, results[1].Similarity*100))
+	// Confident SauceNAO match (>= 68%) with English/Arabic normalization
+	if len(sauceFallback) > 0 && sauceFallback[0].Similarity >= 68 {
+		return formatSauceResultMessage("الأنمي / العمل", sauceFallback[0], "ANIME")
+	}
+
+	// Confident AnimeTrace character/work detection resolved through AniList into English & Arabic
+	if len(charHints) > 0 {
+		best := charHints[0]
+		enWork, arWork, meta := resolveEnglishAndArabic(best.Work, "ANIME")
+		if enWork == "" {
+			enWork = best.Work
+		}
+		var sb strings.Builder
+		sb.WriteString(fmt.Sprintf("*الأنمي:* %s\n", enWork))
+		if arWork != "" && !strings.EqualFold(arWork, enWork) {
+			sb.WriteString(fmt.Sprintf("*بالعربي:* %s\n", arWork))
+		}
+		if best.Character != "" {
+			chEn := translateSafe(best.Character, "en")
+			if chEn != "" {
+				sb.WriteString(fmt.Sprintf("*الشخصية:* %s\n", chEn))
 			}
 		}
-
-		if simPct < 80 {
-			sb.WriteString("\n\n_ملاحظة: نسبة التطابق منخفضة، جرب قص الحواف أو إرسال لقطة أوضح._")
+		if meta != nil {
+			if meta.Episodes > 0 {
+				sb.WriteString(fmt.Sprintf("*الحلقات:* %d\n", meta.Episodes))
+			}
+			if meta.SiteURL != "" {
+				sb.WriteString(fmt.Sprintf("*الرابط:* %s\n", meta.SiteURL))
+			}
 		}
 		return strings.TrimSpace(sb.String())
 	}
 
-	if len(sauceFallback) > 0 && sauceFallback[0].Similarity >= 50 {
-		return formatSauceResultMessage("الأنمي / العمل", sauceFallback[0], "")
-	}
-
-	if len(charHints) > 0 {
-		return "*أقرب تطابق:*\n" + strings.Join(charHints, "\n")
-	}
-	return "ما قدرت أتعرف على الأنمي من هذه الصورة. تأكد إنها لقطة واضحة من الحلقة بدون قص كبير."
+	return "ما قدرت أتعرف على الأنمي بدقة من هذه الصورة. جرب إرسال لقطة كاملة أوضح من الحلقة بدون قص أو فلاتر قوية."
 }
 
-func formatSauceResultMessage(label string, r sauceNAOResult, extraNote string) string {
-	var sb strings.Builder
-	name := r.Material
-	if r.Title != "" {
-		if name != "" && !strings.Contains(strings.ToLower(r.Title), strings.ToLower(name)) {
-			name = name + " — " + r.Title
-		} else {
-			name = r.Title
-		}
+func formatSauceResultMessage(label string, r sauceNAOResult, mediaType string) string {
+	rawName := r.Material
+	if rawName == "" {
+		rawName = r.Title
 	}
-	if name == "" {
-		name = "غير معروف"
+	enName, arName, ani := resolveEnglishAndArabic(rawName, mediaType)
+	if enName == "" {
+		enName = rawName
 	}
 
-	sb.WriteString(fmt.Sprintf("*%s:* %s\n", label, name))
-	if r.Creator != "" {
+	var sb strings.Builder
+	sb.WriteString(fmt.Sprintf("*%s:* %s\n", label, enName))
+	if arName != "" && !strings.EqualFold(arName, enName) {
+		sb.WriteString(fmt.Sprintf("*الاسم بالعربي:* %s\n", arName))
+	}
+	if r.Title != "" && r.Material != "" && !strings.Contains(strings.ToLower(r.Title), strings.ToLower(r.Material)) && !containsCJK(r.Title) {
+		sb.WriteString(fmt.Sprintf("*التفاصيل:* %s\n", r.Title))
+	}
+	if r.Creator != "" && !containsCJK(r.Creator) {
 		sb.WriteString(fmt.Sprintf("*المؤلف / الرسام:* %s\n", r.Creator))
 	}
 	if r.Characters != "" {
-		sb.WriteString(fmt.Sprintf("*الشخصيات:* %s\n", r.Characters))
+		ch := r.Characters
+		if containsCJK(ch) {
+			if tr := translateSafe(ch, "en"); tr != "" {
+				ch = tr
+			}
+		}
+		sb.WriteString(fmt.Sprintf("*الشخصيات:* %s\n", ch))
 	}
 	sb.WriteString(fmt.Sprintf("*نسبة التطابق:* %.1f%% (%s)\n", r.Similarity, r.SourceName))
+	if ani != nil && ani.Chapters > 0 {
+		sb.WriteString(fmt.Sprintf("*الفصول:* %d\n", ani.Chapters))
+	}
 	if len(r.Links) > 0 {
 		sb.WriteString(fmt.Sprintf("*الرابط:* %s\n", r.Links[0]))
-	}
-	if extraNote != "" {
-		sb.WriteString("\n" + extraNote)
+	} else if ani != nil && ani.SiteURL != "" {
+		sb.WriteString(fmt.Sprintf("*الرابط:* %s\n", ani.SiteURL))
 	}
 	return strings.TrimSpace(sb.String())
 }
 
-// HandleIdentifyAnime identifies an anime scene (name, episode, exact minute:second) from an image or video.
+// HandleIdentifyAnime identifies an anime scene (name, episode, exact minute:second) in English & Arabic.
 func HandleIdentifyAnime(ctx *BotContext) {
 	imgData, filename := extractTargetMediaForIdentify(ctx, true)
 	if len(imgData) == 0 {
-		sendMessage(ctx, "أرسل لقطة من الأنمي مع `.اسم الانمي` أو رد على صورة/ملصق/فيديو بـ `.اسم الانمي`")
+		sendMessage(ctx, "أرسل لقطة من الأنمي مع `.اسم انمي` أو رد على صورة/ملصق/فيديو بـ `.اسم انمي`")
 		return
 	}
 
 	go func() {
 		traceRes, err := queryTraceMoe(imgData, filename)
-		var charHints []string
+		var charHints []animeTraceMatch
 		var sauceRes []sauceNAOResult
 
-		// If confidence is under 85% or empty, query AnimeTrace / SauceNAO in parallel
 		if err != nil || len(traceRes) == 0 || traceRes[0].Similarity < 0.85 {
 			var wg sync.WaitGroup
 			wg.Add(1)
 			go func() {
 				defer wg.Done()
-				charHints = queryAnimeTrace(imgData, filename)
+				charHints = queryAnimeTraceConfident(imgData, filename)
 			}()
-			if err != nil || len(traceRes) == 0 {
+			if err != nil || len(traceRes) == 0 || traceRes[0].Similarity < 0.78 {
 				wg.Add(1)
 				go func() {
 					defer wg.Done()
@@ -613,58 +814,76 @@ func HandleIdentifyAnime(ctx *BotContext) {
 	}()
 }
 
-// HandleIdentifyManga identifies a manga/manhwa panel or page from an image or sticker.
+// HandleIdentifyManga identifies a manga/manhwa panel or page in English & Arabic.
 func HandleIdentifyManga(ctx *BotContext) {
 	imgData, filename := extractTargetMediaForIdentify(ctx, false)
 	if len(imgData) == 0 {
-		sendMessage(ctx, "أرسل صفحة أو لقطة من المانجا مع `.اسم المانجا` أو رد على صورة/ملصق بـ `.اسم المانجا`")
+		sendMessage(ctx, "أرسل صفحة أو لقطة من المانجا مع `.اسم مانجا` أو رد على صورة/ملصق بـ `.اسم مانجا`")
 		return
 	}
 
 	go func() {
-		// Pass 1: pure manga indexes (Madokami #36 + MangaDex #37)
-		mangaDBRes, _ := querySauceNAO(imgData, filename, []int{36, 37})
-		if len(mangaDBRes) > 0 && mangaDBRes[0].Similarity >= 55 {
-			sendMessage(ctx, formatSauceResultMessage("المانجا", mangaDBRes[0], ""))
-			return
-		}
-
-		// Pass 2: broader SFW 2D artwork/character databases + AnimeTrace in parallel
-		var broadRes []sauceNAOResult
-		var traceHints []string
+		// Query Manga indexes (#36 Madokami + #37 MangaDex) + AnimeTrace + Broad 2D DBs concurrently
+		var mangaDBRes, broadRes []sauceNAOResult
+		var traceHints []animeTraceMatch
 		var wg sync.WaitGroup
-		wg.Add(2)
+		wg.Add(3)
+		go func() {
+			defer wg.Done()
+			mangaDBRes, _ = querySauceNAO(imgData, filename, []int{36, 37})
+		}()
 		go func() {
 			defer wg.Done()
 			broadRes, _ = querySauceNAO(imgData, filename, []int{9, 5, 21, 25, 26, 28, 41})
 		}()
 		go func() {
 			defer wg.Done()
-			traceHints = queryAnimeTrace(imgData, filename)
+			traceHints = queryAnimeTraceConfident(imgData, filename)
 		}()
 		wg.Wait()
 
-		if len(broadRes) > 0 && broadRes[0].Similarity >= 55 {
-			sendMessage(ctx, formatSauceResultMessage("المانجا / العمل", broadRes[0], ""))
+		// Strict confidence gates to prevent unrelated random results
+		if len(mangaDBRes) > 0 && (mangaDBRes[0].Similarity >= 56 || (!mangaDBRes[0].Hidden && mangaDBRes[0].Similarity >= 50)) {
+			sendMessage(ctx, formatSauceResultMessage("المانجا", mangaDBRes[0], "MANGA"))
 			return
 		}
 
-		// If translated manga page had ~40-54% match strictly inside MangaDex/Madokami, prefer it with an honest note
-		if len(mangaDBRes) > 0 && mangaDBRes[0].Similarity >= 41 {
-			sendMessage(ctx, formatSauceResultMessage("المانجا (أقرب تطابق)", mangaDBRes[0], "_ملاحظة: نسبة التطابق متوسطة وقد تكون الترجمة أو جودة الصورة مختلفة._"))
-			return
-		}
-
-		if len(broadRes) > 0 && broadRes[0].Similarity >= 45 {
-			sendMessage(ctx, formatSauceResultMessage("العمل (أقرب تطابق)", broadRes[0], "_ملاحظة: نسبة التطابق متوسطة، جرب قص إطار واضح من الصفحة بدون نصوص إضافية._"))
+		if len(broadRes) > 0 && broadRes[0].Similarity >= 68 {
+			sendMessage(ctx, formatSauceResultMessage("المانجا / العمل", broadRes[0], "MANGA"))
 			return
 		}
 
 		if len(traceHints) > 0 {
-			sendMessage(ctx, "*أقرب احتمال من الصورة:*\n"+strings.Join(traceHints, "\n")+"\n\n_جرب إرسال صفحة كاملة أو لقطة غير مقصوصة بشدة لدقة أعلى._")
+			best := traceHints[0]
+			enWork, arWork, meta := resolveEnglishAndArabic(best.Work, "MANGA")
+			mdTitle, mdURL := lookupMangaDexByTitle(enWork)
+			if mdTitle != "" && (enWork == "" || containsCJK(enWork)) {
+				enWork = mdTitle
+				arWork = translateSafe(enWork, "ar")
+			}
+			if enWork == "" {
+				enWork = best.Work
+			}
+
+			var sb strings.Builder
+			sb.WriteString(fmt.Sprintf("*المانجا / العمل:* %s\n", enWork))
+			if arWork != "" && !strings.EqualFold(arWork, enWork) {
+				sb.WriteString(fmt.Sprintf("*الاسم بالعربي:* %s\n", arWork))
+			}
+			if best.Character != "" {
+				if chEn := translateSafe(best.Character, "en"); chEn != "" {
+					sb.WriteString(fmt.Sprintf("*الشخصية:* %s\n", chEn))
+				}
+			}
+			if mdURL != "" {
+				sb.WriteString(fmt.Sprintf("*MangaDex:* %s\n", mdURL))
+			} else if meta != nil && meta.SiteURL != "" {
+				sb.WriteString(fmt.Sprintf("*الرابط:* %s\n", meta.SiteURL))
+			}
+			sendMessage(ctx, strings.TrimSpace(sb.String()))
 			return
 		}
 
-		sendMessage(ctx, "ما لقيت تطابق واضح لهذه الصفحة في قواعد بيانات المانجا. جرب إرسال لقطة أوضح أو كاملة.")
+		sendMessage(ctx, "ما لقيت تطابق مؤكد لهذه الصفحة. جرب إرسال صفحة كاملة أوضح أو غير مقصوصة بشدة.")
 	}()
 }
