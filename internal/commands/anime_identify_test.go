@@ -1,0 +1,135 @@
+package commands
+
+import (
+	"fmt"
+	"strings"
+	"testing"
+)
+
+func TestGroupChaptersByLanguageAndSorting(t *testing.T) {
+	all := []mangaChapter{
+		{ID: "en-1-small", Chapter: "1", Lang: "en", Pages: 18, Order: 1},
+		{ID: "en-1-best", Chapter: "1", Lang: "en", Pages: 22, Order: 1},
+		{ID: "ar-1", Chapter: "1", Lang: "ar", Pages: 20, Order: 1},
+		{ID: "en-100", Chapter: "100", Lang: "en", Pages: 19, Order: 100},
+		{ID: "ar-50", Chapter: "50", Lang: "ar", Pages: 15, Order: 50},
+	}
+
+	entries := groupChaptersByLanguage(all)
+	if len(entries) != 3 {
+		t.Fatalf("expected 3 entries, got %d", len(entries))
+	}
+
+	// Sorted latest -> oldest: 100, 50, 1
+	if entries[0].Chapter != "100" || entries[1].Chapter != "50" || entries[2].Chapter != "1" {
+		t.Fatalf("unexpected order: %v, %v, %v", entries[0].Chapter, entries[1].Chapter, entries[2].Chapter)
+	}
+
+	// Chapter 1 must retain both AR and best EN plus backup ID
+	ch1 := entries[2]
+	if ch1.Ar == nil || ch1.Ar.ID != "ar-1" {
+		t.Fatalf("expected ar-1 preserved on chapter 1")
+	}
+	if ch1.En == nil || ch1.En.ID != "en-1-best" {
+		t.Fatalf("expected en-1-best preserved on chapter 1, got %+v", ch1.En)
+	}
+	if len(ch1.En.BackupIDs) != 1 || ch1.En.BackupIDs[0] != "en-1-small" {
+		t.Fatalf("expected en-1-small as backup ID, got %+v", ch1.En.BackupIDs)
+	}
+	if ch1.langTag() != "AR/EN" {
+		t.Fatalf("expected AR/EN langTag, got %s", ch1.langTag())
+	}
+}
+
+func TestMangaPagePackingAndNavigationText(t *testing.T) {
+	var entries []mangaChapterEntry
+	for i := 200; i >= 1; i-- {
+		chStr := fmt.Sprintf("%d", i)
+		entries = append(entries, mangaChapterEntry{
+			Chapter: chStr,
+			Order:   float64(i),
+			Ar:      &mangaChapter{ID: "ar-" + chStr, Chapter: chStr, Lang: "ar", Pages: 18, Title: "Long chapter subtitle test"},
+		})
+	}
+
+	ranges := computeMangaPageRanges("One Piece", entries, mangaMenuMaxChars)
+	if len(ranges) < 2 {
+		t.Fatalf("expected at least 2 pages for 200 chapters, got %d", len(ranges))
+	}
+
+	sess := &mangaSession{
+		Selected:   mangaSearchItem{Title: "One Piece"},
+		Chapters:   entries,
+		PageRanges: ranges,
+		PageIndex:  0,
+	}
+	p1 := buildChapterMenuText(sess)
+	if !strings.Contains(p1, ".قبل") || strings.Contains(p1, ".بعد") {
+		t.Fatalf("first page should only show .قبل, got:\n%s", p1[len(p1)-150:])
+	}
+	if len([]rune(p1)) > mangaMenuMaxChars+200 {
+		t.Fatalf("page exceeded safe character budget: %d", len([]rune(p1)))
+	}
+
+	sess.PageIndex = 1
+	p2 := buildChapterMenuText(sess)
+	if !strings.Contains(p2, ".بعد") {
+		t.Fatalf("second page should show .بعد")
+	}
+}
+
+func TestParseMangaLanguageChoice(t *testing.T) {
+	if parseMangaLanguageChoice("1") != "ar" || parseMangaLanguageChoice("عربي") != "ar" {
+		t.Fatalf("expected ar choice")
+	}
+	if parseMangaLanguageChoice("2") != "en" || parseMangaLanguageChoice(".انجليزي") != "en" {
+		t.Fatalf("expected en choice")
+	}
+	if parseMangaLanguageChoice("99") != "" {
+		t.Fatalf("expected empty for invalid choice")
+	}
+}
+
+func TestParseSauceNAOResultsFiltersAdultAndExtractsManga(t *testing.T) {
+	sampleHTML := `
+	<div class="result hidden"><table class="resulttable"><tr>
+		<td class="resulttableimage"><div class="resultimage"><img title="Index #18: H-Misc (nhentai) - 7t.jpg" raw-rating="3"/></div></td>
+		<td class="resulttablecontent"><div class="resultmatchinfo"><div class="resultsimilarityinfo">92.00%</div></div>
+		<div class="resultcontent"><div class="resulttitle"><strong>Blocked Explicit</strong></div></div></td>
+	</tr></table></div>
+	<div class="result"><table class="resulttable"><tr>
+		<td class="resulttableimage"><div class="resultimage"><img title="Index #37: MangaDex - x4.jpg" raw-rating="1"/></div></td>
+		<td class="resulttablecontent">
+			<div class="resultmatchinfo"><div class="resultsimilarityinfo">81.25%</div>
+			<div class="resultmiscinfo"><a href="https://mangadex.org/chapter/abc-123"></a></div></div>
+			<div class="resultcontent"><div class="resulttitle"><strong>One Piece</strong> - Chapter 816<br />Cat &amp; Dog</div>
+			<div class="resultcontentcolumn"><strong>Author(s): </strong>Oda Eiichiro<br /></div></div>
+		</td>
+	</tr></table></div>`
+
+	res := parseSauceNAOResults(sampleHTML)
+	if len(res) != 1 {
+		t.Fatalf("expected 1 SFW result after filtering #18/raw-rating=3, got %d", len(res))
+	}
+	if res[0].Similarity != 81.25 || res[0].Creator != "Oda Eiichiro" {
+		t.Fatalf("unexpected parsed result: %+v", res[0])
+	}
+	if !strings.Contains(res[0].Title, "One Piece - Chapter 816") || len(res[0].Links) == 0 {
+		t.Fatalf("missing title or link: %+v", res[0])
+	}
+}
+
+func TestFormatTimestampAndTraceEpisode(t *testing.T) {
+	if got := formatTimestamp(272.18); got != "04:32" {
+		t.Fatalf("expected 04:32, got %s", got)
+	}
+	if got := formatTimestamp(3665); got != "01:01:05" {
+		t.Fatalf("expected 01:01:05, got %s", got)
+	}
+	if got := formatTraceEpisode(float64(12)); got != "12" {
+		t.Fatalf("expected 12, got %s", got)
+	}
+	if got := formatTraceEpisode([]interface{}{float64(1), float64(2)}); got != "1-2" {
+		t.Fatalf("expected 1-2, got %s", got)
+	}
+}

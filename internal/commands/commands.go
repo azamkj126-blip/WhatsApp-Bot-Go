@@ -267,6 +267,31 @@ func maybeSendEmiratiGhazal(ctx *BotContext) {
 	sendMessage(ctx, phrase)
 }
 
+var twoWordCommands = map[string]bool{
+	".مواعيد صلاة": true, ".مشرفين القروبات": true, ".تنظيف القروبات": true, ".مواعيد الصلاة": true,
+	".فك ميوت": true, ".تعديل امر": true, ".تعديل رد": true, ".اعرف الرقم": true,
+	".تعديل حقوق": true, ".تعديل حقوقي": true, ".تعديل حزمة": true, ".تعديل ملصق": true,
+	".معلومات هبهبية": true, ".سحب اشراف": true, ".منع امر": true, ".منع منع": true,
+	".فك منع امر": true, ".سماح امر": true, ".فك كومنت": true, ".عمل حزمة": true,
+	".صنع حزمة": true, ".انهاء الحزمة": true, ".إلغاء الحزمة": true, ".الغاء الحزمة": true,
+	".ذكرني اتصال": true, ".ذكرني رسالة": true, ".قائمة الاحاديث": true, ".قائمة الأحاديث": true,
+	".اسم pdf": true, ".اسم الانمي": true, ".اسم الأنمي": true, ".اسم المانجا": true,
+	".اسم المانهاوا": true, ".اسم المانهوا": true, ".بحث قسم": true, ".كل الاقسام": true,
+	".كل الأقسام": true, ".قائمة الكراتين": true, ".حذف الاغنية": true, ".حذف روابطي": true,
+	".ملصق بصوت": true, ".qr code": true, ".فك qr": true, ".ريسيت لينك": true,
+}
+
+func resolveTwoWordCmd(parts []string) string {
+	cmdName := strings.ToLower(parts[0])
+	if len(parts) > 1 {
+		twoWord := cmdName + " " + strings.ToLower(parts[1])
+		if twoWordCommands[twoWord] {
+			return twoWord
+		}
+	}
+	return cmdName
+}
+
 func Handle(ctx *BotContext) {
 
 	if ctx.Text == ".bot off" {
@@ -375,14 +400,7 @@ func Handle(ctx *BotContext) {
 	if len(parts) == 0 {
 		return
 	}
-	cmdName := strings.ToLower(parts[0])
-
-	if len(parts) > 1 {
-		twoWordCmd := cmdName + " " + strings.ToLower(parts[1])
-		if twoWordCmd == ".مواعيد صلاة" || twoWordCmd == ".مشرفين القروبات" || twoWordCmd == ".تنظيف القروبات" || twoWordCmd == ".مواعيد الصلاة" || twoWordCmd == ".فك ميوت" || twoWordCmd == ".تعديل امر" || twoWordCmd == ".تعديل رد" || twoWordCmd == ".اعرف الرقم" || twoWordCmd == ".تعديل حقوق" || twoWordCmd == ".تعديل حقوقي" || twoWordCmd == ".تعديل حزمة" || twoWordCmd == ".تعديل ملصق" || twoWordCmd == ".معلومات هبهبية" || twoWordCmd == ".سحب اشراف" || twoWordCmd == ".منع امر" || twoWordCmd == ".منع منع" || twoWordCmd == ".فك منع امر" || twoWordCmd == ".سماح امر" || twoWordCmd == ".فك كومنت" || twoWordCmd == ".عمل حزمة" || twoWordCmd == ".صنع حزمة" || twoWordCmd == ".انهاء الحزمة" || twoWordCmd == ".إلغاء الحزمة" || twoWordCmd == ".الغاء الحزمة" || twoWordCmd == ".ذكرني اتصال" || twoWordCmd == ".ذكرني رسالة" || twoWordCmd == ".قائمة الاحاديث" || twoWordCmd == ".قائمة الأحاديث" || twoWordCmd == ".اسم pdf" || twoWordCmd == ".بحث قسم" || twoWordCmd == ".كل الاقسام" || twoWordCmd == ".كل الأقسام" || twoWordCmd == ".قائمة الكراتين" || twoWordCmd == ".حذف الاغنية" || twoWordCmd == ".حذف روابطي" || twoWordCmd == ".ملصق بصوت" || twoWordCmd == ".qr code" || twoWordCmd == ".فك qr" || twoWordCmd == ".ريسيت لينك" {
-			cmdName = twoWordCmd
-		}
-	}
+	cmdName := resolveTwoWordCmd(parts)
 
 	if cmdName == ".new" {
 		if lastCmd, ok := lastValidCommand[ctx.Sender.User]; ok {
@@ -391,13 +409,7 @@ func Handle(ctx *BotContext) {
 			if len(parts) == 0 {
 				return
 			}
-			cmdName = strings.ToLower(parts[0])
-			if len(parts) > 1 {
-				twoWordCmd := cmdName + " " + strings.ToLower(parts[1])
-				if twoWordCmd == ".مواعيد صلاة" || twoWordCmd == ".مشرفين القروبات" || twoWordCmd == ".تنظيف القروبات" || twoWordCmd == ".مواعيد الصلاة" || twoWordCmd == ".فك ميوت" || twoWordCmd == ".تعديل امر" || twoWordCmd == ".تعديل رد" || twoWordCmd == ".اعرف الرقم" || twoWordCmd == ".تعديل حقوق" || twoWordCmd == ".تعديل حقوقي" || twoWordCmd == ".تعديل حزمة" || twoWordCmd == ".تعديل ملصق" || twoWordCmd == ".معلومات هبهبية" || twoWordCmd == ".سحب اشراف" || twoWordCmd == ".منع امر" || twoWordCmd == ".منع منع" || twoWordCmd == ".فك منع امر" || twoWordCmd == ".سماح امر" || twoWordCmd == ".فك كومنت" || twoWordCmd == ".عمل حزمة" || twoWordCmd == ".صنع حزمة" || twoWordCmd == ".انهاء الحزمة" || twoWordCmd == ".إلغاء الحزمة" || twoWordCmd == ".الغاء الحزمة" || twoWordCmd == ".ذكرني اتصال" || twoWordCmd == ".ذكرني رسالة" || twoWordCmd == ".قائمة الاحاديث" || twoWordCmd == ".قائمة الأحاديث" || twoWordCmd == ".اسم pdf" || twoWordCmd == ".بحث قسم" || twoWordCmd == ".كل الاقسام" || twoWordCmd == ".كل الأقسام" || twoWordCmd == ".قائمة الكراتين" || twoWordCmd == ".حذف الاغنية" || twoWordCmd == ".حذف روابطي" || twoWordCmd == ".ملصق بصوت" || twoWordCmd == ".qr code" || twoWordCmd == ".فك qr" || twoWordCmd == ".ريسيت لينك" {
-					cmdName = twoWordCmd
-				}
-			}
+			cmdName = resolveTwoWordCmd(parts)
 		} else {
 			return
 		}
@@ -579,6 +591,10 @@ func Handle(ctx *BotContext) {
 		HandleRenamePDF(ctx)
 	case ".مانجا", ".مانهاوا", ".مانهوا":
 		HandleMangaCommand(ctx)
+	case ".اسم الانمي", ".اسم الأنمي":
+		HandleIdentifyAnime(ctx)
+	case ".اسم المانجا", ".اسم المانهاوا", ".اسم المانهوا":
+		HandleIdentifyManga(ctx)
 	case ".رواية", ".كتاب":
 		HandleNovelCommand(ctx)
 	case ".فلم", ".فيلم", ".مسلسل", ".انمي", ".أنمي", ".كرتون", ".انمي_مدبلج":
@@ -1677,7 +1693,9 @@ func showCommands(ctx *BotContext) {
 
 [ 3. الأنمي والكرتون والأفلام ]
 .انمي [اسم] : البحث والمشاهدة من AnimeSlayer
-.مانجا / .مانهاوا [اسم] : البحث وتحميل الفصول PDF بجودة عالية (MangaDex)
+.مانجا / .مانهاوا [اسم] : البحث وتحميل الفصول PDF بجودة عالية (اختيار عربي/إنجليزي + .قبل / .بعد)
+.اسم الانمي : معرفة اسم الأنمي والحلقة والدقيقة من صورة أو ملصق أو فيديو (بالرد أو الإرسال)
+.اسم المانجا : معرفة اسم المانجا من لقطة أو صفحة (بالرد أو الإرسال)
 .رواية / .كتاب [اسم] : البحث وتحميل الروايات والكتب PDF (عربي وإنجليزي)
 .فلم / .مسلسل / .كرتون / .انمي_مدبلج [اسم] : البحث في المصادر
 .ستارديما [اسم] : البحث في ستارديما

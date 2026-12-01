@@ -22,8 +22,13 @@ import (
 	"github.com/jung-kurt/gofpdf"
 	"go.mau.fi/whatsmeow"
 	waProto "go.mau.fi/whatsmeow/binary/proto"
+	"go.mau.fi/whatsmeow/types"
 	_ "golang.org/x/image/webp"
 	"google.golang.org/protobuf/proto"
+)
+
+const (
+	mangaMenuMaxChars = 4200
 )
 
 type mangaSearchItem struct {
@@ -34,20 +39,49 @@ type mangaSearchItem struct {
 }
 
 type mangaChapter struct {
-	ID      string
+	ID        string
+	BackupIDs []string
+	Chapter   string
+	Title     string
+	Lang      string
+	Pages     int
+	Order     float64
+}
+
+type mangaChapterEntry struct {
 	Chapter string
-	Title   string
-	Lang    string
-	Pages   int
 	Order   float64
+	Ar      *mangaChapter
+	En      *mangaChapter
+}
+
+func (e mangaChapterEntry) preferred() *mangaChapter {
+	if e.Ar != nil {
+		return e.Ar
+	}
+	return e.En
+}
+
+func (e mangaChapterEntry) langTag() string {
+	switch {
+	case e.Ar != nil && e.En != nil:
+		return "AR/EN"
+	case e.Ar != nil:
+		return "AR"
+	default:
+		return "EN"
+	}
 }
 
 type mangaSession struct {
-	Step         int // 1 = choosing manga, 2 = choosing chapter
+	Step         int // 1 = choosing manga, 2 = choosing chapter, 3 = choosing language
 	Results      []mangaSearchItem
 	Selected     mangaSearchItem
-	Chapters     []mangaChapter
-	PageOffset   int
+	Chapters     []mangaChapterEntry // sorted latest -> oldest
+	PageRanges   [][2]int            // [start, end) per page fitting WhatsApp message limit
+	PageIndex    int
+	MenuMsgID    types.MessageID
+	Pending      *mangaChapterEntry
 	LastActivity time.Time
 }
 
@@ -179,12 +213,9 @@ func HandleMangaSession(ctx *BotContext) bool {
 		return true
 	}
 
-	// Parse selection number: "1", ".1", ".رقم 1", ".فصل 5"
 	if sess.Step == 1 {
-		numStr := strings.TrimPrefix(lower, ".رقم")
-		numStr = strings.TrimPrefix(strings.TrimSpace(numStr), ".")
-		num, err := strconv.Atoi(strings.TrimSpace(numStr))
-		if err != nil || num < 1 || num > len(sess.Results) {
+		num, ok := parseSelectionIndex(lower)
+		if !ok || num < 1 || num > len(sess.Results) {
 			return false
 		}
 		selected := sess.Results[num-1]
@@ -192,59 +223,170 @@ func HandleMangaSession(ctx *BotContext) bool {
 		return true
 	}
 
-	if sess.Step == 2 {
-		if lower == ".تالي" || lower == "تالي" {
-			mangaMu.Lock()
-			if sess.PageOffset+30 < len(sess.Chapters) {
-				sess.PageOffset += 30
-			} else {
-				sess.PageOffset = 0
+	// Allow chapter pagination or selection even while Step == 3 if user picks a navigation command or new chapter
+	if sess.Step == 3 && sess.Pending != nil {
+		if choice := parseMangaLanguageChoice(lower); choice != "" {
+			var chosen *mangaChapter
+			if choice == "ar" && sess.Pending.Ar != nil {
+				chosen = sess.Pending.Ar
+			} else if choice == "en" && sess.Pending.En != nil {
+				chosen = sess.Pending.En
 			}
+			if chosen != nil {
+				mangaMu.Lock()
+				title := sess.Selected.Title
+				sess.Step = 2
+				sess.Pending = nil
+				sess.LastActivity = time.Now()
+				mangaMu.Unlock()
+				go downloadAndSendMangaChapter(ctx, title, *chosen)
+				return true
+			}
+		}
+	}
+
+	if sess.Step == 2 || sess.Step == 3 {
+		if lower == ".قبل" || lower == "قبل" {
+			mangaMu.Lock()
+			if sess.PageIndex+1 < len(sess.PageRanges) {
+				sess.PageIndex++
+			} else if len(sess.PageRanges) > 1 {
+				sendMessage(ctx, "وصلت لأول الفصول (الأقدم).")
+				sess.LastActivity = time.Now()
+				mangaMu.Unlock()
+				return true
+			}
+			sess.Step = 2
+			sess.Pending = nil
 			sess.LastActivity = time.Now()
 			mangaMu.Unlock()
-			sendChapterMenu(ctx, sess)
+			go presentChapterMenu(ctx, sessKey, true)
+			return true
+		}
+
+		if lower == ".بعد" || lower == "بعد" || lower == ".تالي" || lower == "تالي" {
+			mangaMu.Lock()
+			if sess.PageIndex > 0 {
+				sess.PageIndex--
+			} else if len(sess.PageRanges) > 1 {
+				sendMessage(ctx, "أنت حالياً على أحدث الفصول.")
+				sess.LastActivity = time.Now()
+				mangaMu.Unlock()
+				return true
+			}
+			sess.Step = 2
+			sess.Pending = nil
+			sess.LastActivity = time.Now()
+			mangaMu.Unlock()
+			go presentChapterMenu(ctx, sessKey, true)
 			return true
 		}
 
 		// Direct chapter number: ".فصل 12" or ".حلقة 12"
 		if strings.HasPrefix(lower, ".فصل ") || strings.HasPrefix(lower, ".حلقة ") {
 			arg := strings.TrimSpace(strings.SplitN(text, " ", 2)[1])
-			var match *mangaChapter
+			mangaMu.Lock()
+			var match *mangaChapterEntry
 			for i := range sess.Chapters {
 				if sess.Chapters[i].Chapter == arg {
-					match = &sess.Chapters[i]
+					cp := sess.Chapters[i]
+					match = &cp
 					break
 				}
 			}
+			mangaMu.Unlock()
 			if match == nil {
 				sendMessage(ctx, fmt.Sprintf("الفصل `%s` غير موجود في القائمة المتاحة.", arg))
 				return true
 			}
-			go downloadAndSendMangaChapter(ctx, sess.Selected.Title, *match)
+			handleChapterSelection(ctx, sessKey, *match)
 			return true
 		}
 
 		// List index number: "1", ".1", ".رقم 1"
-		numStr := strings.TrimPrefix(lower, ".رقم")
-		numStr = strings.TrimPrefix(strings.TrimSpace(numStr), ".")
-		num, err := strconv.Atoi(strings.TrimSpace(numStr))
-		if err != nil || num < 1 || num > len(sess.Chapters) {
+		num, ok := parseSelectionIndex(lower)
+		if !ok {
 			return false
 		}
-		ch := sess.Chapters[num-1]
-		go downloadAndSendMangaChapter(ctx, sess.Selected.Title, ch)
+		mangaMu.Lock()
+		if num < 1 || num > len(sess.Chapters) {
+			mangaMu.Unlock()
+			return false
+		}
+		entry := sess.Chapters[num-1]
+		mangaMu.Unlock()
+		handleChapterSelection(ctx, sessKey, entry)
 		return true
 	}
 
 	return false
 }
 
+func parseSelectionIndex(lower string) (int, bool) {
+	numStr := strings.TrimPrefix(lower, ".رقم")
+	numStr = strings.TrimPrefix(strings.TrimSpace(numStr), ".")
+	num, err := strconv.Atoi(strings.TrimSpace(numStr))
+	if err != nil {
+		return 0, false
+	}
+	return num, true
+}
+
+func parseMangaLanguageChoice(lower string) string {
+	clean := strings.TrimSpace(strings.TrimPrefix(lower, "."))
+	switch clean {
+	case "1", "عربي", "عربية", "العربية", "ar", "arabic":
+		return "ar"
+	case "2", "انجليزي", "إنجليزي", "انكليزي", "انجليزية", "إنجليزية", "en", "eng", "english":
+		return "en"
+	default:
+		return ""
+	}
+}
+
+func handleChapterSelection(ctx *BotContext, sessKey string, entry mangaChapterEntry) {
+	if entry.Ar != nil && entry.En != nil {
+		mangaMu.Lock()
+		if sess := mangaSessions[sessKey]; sess != nil {
+			cp := entry
+			sess.Step = 3
+			sess.Pending = &cp
+			sess.LastActivity = time.Now()
+		}
+		mangaMu.Unlock()
+
+		msg := fmt.Sprintf(
+			"الفصل *%s* متوفر بلغتين، اختر اللغة المطلوبة:\n\n1. *عربي* (AR - %d صفحة)\n2. *إنجليزي* (EN - %d صفحة)\n\nأرسل `1` / `عربي` أو `2` / `انجليزي`",
+			entry.Chapter, entry.Ar.Pages, entry.En.Pages,
+		)
+		sendMessage(ctx, msg)
+		return
+	}
+
+	chosen := entry.preferred()
+	if chosen == nil {
+		return
+	}
+
+	mangaMu.Lock()
+	title := ""
+	if sess := mangaSessions[sessKey]; sess != nil {
+		title = sess.Selected.Title
+		sess.Step = 2
+		sess.Pending = nil
+		sess.LastActivity = time.Now()
+	}
+	mangaMu.Unlock()
+
+	go downloadAndSendMangaChapter(ctx, title, *chosen)
+}
+
 func fetchMangaChapters(ctx *BotContext, sessKey string, selected mangaSearchItem) {
 	var all []mangaChapter
 	offset := 0
-	for offset < 1500 {
+	for offset < 2000 {
 		apiURL := fmt.Sprintf(
-			"https://api.mangadex.org/manga/%s/feed?translatedLanguage%%5B%%5D=ar&translatedLanguage%%5B%%5D=en&order%%5Bchapter%%5D=asc&limit=500&offset=%d&contentRating%%5B%%5D=safe&contentRating%%5B%%5D=suggestive&contentRating%%5B%%5D=erotica",
+			"https://api.mangadex.org/manga/%s/feed?translatedLanguage%%5B%%5D=ar&translatedLanguage%%5B%%5D=en&order%%5Bchapter%%5D=desc&limit=500&offset=%d&contentRating%%5B%%5D=safe&contentRating%%5B%%5D=suggestive&contentRating%%5B%%5D=erotica",
 			selected.ID, offset,
 		)
 		resp, err := mangaHTTP.Get(apiURL)
@@ -256,11 +398,12 @@ func fetchMangaChapters(ctx *BotContext, sessKey string, selected mangaSearchIte
 			Data  []struct {
 				ID         string `json:"id"`
 				Attributes struct {
-					Chapter     string  `json:"chapter"`
-					Title       string  `json:"title"`
-					Lang        string  `json:"translatedLanguage"`
-					Pages       int     `json:"pages"`
-					ExternalURL *string `json:"externalUrl"`
+					Chapter       string  `json:"chapter"`
+					Title         string  `json:"title"`
+					Lang          string  `json:"translatedLanguage"`
+					Pages         int     `json:"pages"`
+					ExternalURL   *string `json:"externalUrl"`
+					IsUnavailable bool    `json:"isUnavailable"`
 				} `json:"attributes"`
 			} `json:"data"`
 		}
@@ -270,7 +413,7 @@ func fetchMangaChapters(ctx *BotContext, sessKey string, selected mangaSearchIte
 			break
 		}
 		for _, c := range feed.Data {
-			if c.Attributes.Pages <= 0 || (c.Attributes.ExternalURL != nil && *c.Attributes.ExternalURL != "") {
+			if c.Attributes.Pages <= 0 || c.Attributes.IsUnavailable || (c.Attributes.ExternalURL != nil && *c.Attributes.ExternalURL != "") {
 				continue
 			}
 			chNum := strings.TrimSpace(c.Attributes.Chapter)
@@ -298,68 +441,201 @@ func fetchMangaChapters(ctx *BotContext, sessKey string, selected mangaSearchIte
 		return
 	}
 
-	// Deduplicate by chapter number (prefer Arabic, then most pages)
-	byChap := make(map[string]mangaChapter)
-	for _, c := range all {
-		prev, exists := byChap[c.Chapter]
-		if !exists {
-			byChap[c.Chapter] = c
-			continue
-		}
-		if c.Lang == "ar" && prev.Lang != "ar" {
-			byChap[c.Chapter] = c
-		} else if c.Lang == prev.Lang && c.Pages > prev.Pages {
-			byChap[c.Chapter] = c
-		}
-	}
-
-	deduped := make([]mangaChapter, 0, len(byChap))
-	for _, c := range byChap {
-		deduped = append(deduped, c)
-	}
-	sort.Slice(deduped, func(i, j int) bool {
-		if deduped[i].Order != deduped[j].Order {
-			return deduped[i].Order < deduped[j].Order
-		}
-		return deduped[i].Chapter < deduped[j].Chapter
-	})
+	entries := groupChaptersByLanguage(all)
+	ranges := computeMangaPageRanges(selected.Title, entries, mangaMenuMaxChars)
 
 	mangaMu.Lock()
 	sess := &mangaSession{
 		Step:         2,
 		Selected:     selected,
-		Chapters:     deduped,
-		PageOffset:   0,
+		Chapters:     entries,
+		PageRanges:   ranges,
+		PageIndex:    0,
 		LastActivity: time.Now(),
 	}
 	mangaSessions[sessKey] = sess
 	mangaMu.Unlock()
 
-	sendChapterMenu(ctx, sess)
+	presentChapterMenu(ctx, sessKey, false)
 }
 
-func sendChapterMenu(ctx *BotContext, sess *mangaSession) {
-	start := sess.PageOffset
-	end := start + 30
-	if end > len(sess.Chapters) {
-		end = len(sess.Chapters)
+// groupChaptersByLanguage preserves the best AR upload and best EN upload per chapter,
+// keeping extra scanlation IDs as backups and sorting latest chapters first.
+func groupChaptersByLanguage(all []mangaChapter) []mangaChapterEntry {
+	byChap := make(map[string]*mangaChapterEntry)
+
+	mergeVariant := func(dst **mangaChapter, cand mangaChapter) {
+		if *dst == nil {
+			cp := cand
+			*dst = &cp
+			return
+		}
+		cur := *dst
+		if cand.Pages > cur.Pages {
+			backups := append([]string{cur.ID}, cur.BackupIDs...)
+			cp := cand
+			cp.BackupIDs = backups
+			*dst = &cp
+		} else {
+			cur.BackupIDs = append(cur.BackupIDs, cand.ID)
+		}
 	}
 
-	var sb strings.Builder
-	sb.WriteString(fmt.Sprintf("*%s* (%d فصل متاح)\n\n", sess.Selected.Title, len(sess.Chapters)))
-	for i := start; i < end; i++ {
-		c := sess.Chapters[i]
-		label := fmt.Sprintf("%d. فصل %s [%s - %dص]", i+1, c.Chapter, strings.ToUpper(c.Lang), c.Pages)
-		if c.Title != "" {
-			label += " - " + c.Title
+	for _, c := range all {
+		entry, ok := byChap[c.Chapter]
+		if !ok {
+			entry = &mangaChapterEntry{
+				Chapter: c.Chapter,
+				Order:   c.Order,
+			}
+			byChap[c.Chapter] = entry
 		}
-		sb.WriteString(label + "\n")
+		if c.Lang == "ar" {
+			mergeVariant(&entry.Ar, c)
+		} else if c.Lang == "en" {
+			mergeVariant(&entry.En, c)
+		}
 	}
-	sb.WriteString("\nاكتب رقم القائمة (مثال: `1`) أو رقم الفصل مباشرة (مثال: `.فصل 15`)")
-	if len(sess.Chapters) > 30 {
-		sb.WriteString("\nأو `.تالي` لعرض باقي الفصول")
+
+	entries := make([]mangaChapterEntry, 0, len(byChap))
+	for _, e := range byChap {
+		if e.Ar != nil || e.En != nil {
+			entries = append(entries, *e)
+		}
 	}
-	sendMessage(ctx, sb.String())
+
+	// Sort descending so latest chapters appear first
+	sort.Slice(entries, func(i, j int) bool {
+		if entries[i].Order != entries[j].Order {
+			return entries[i].Order > entries[j].Order
+		}
+		return entries[i].Chapter > entries[j].Chapter
+	})
+	return entries
+}
+
+func formatMangaChapterLine(idx int, e mangaChapterEntry) string {
+	pref := e.preferred()
+	line := fmt.Sprintf("%d. فصل %s [%s - %dص]", idx+1, e.Chapter, e.langTag(), pref.Pages)
+	if pref.Title != "" {
+		tRunes := []rune(pref.Title)
+		if len(tRunes) > 32 {
+			line += " - " + string(tRunes[:32]) + "…"
+		} else {
+			line += " - " + pref.Title
+		}
+	}
+	return line
+}
+
+// computeMangaPageRanges packs as many chapters per page as fit within maxChars.
+func computeMangaPageRanges(mangaTitle string, entries []mangaChapterEntry, maxChars int) [][2]int {
+	if len(entries) == 0 {
+		return nil
+	}
+	// Reserve generous budget for header + footer hints so edits never overflow WhatsApp limits
+	const overheadReserve = 360
+	budget := maxChars - overheadReserve - len(mangaTitle)
+	if budget < 800 {
+		budget = 800
+	}
+
+	var ranges [][2]int
+	start := 0
+	for start < len(entries) {
+		curChars := 0
+		end := start
+		for end < len(entries) {
+			lineLen := len([]rune(formatMangaChapterLine(end, entries[end]))) + 1
+			if end > start && curChars+lineLen > budget {
+				break
+			}
+			curChars += lineLen
+			end++
+		}
+		ranges = append(ranges, [2]int{start, end})
+		start = end
+	}
+	return ranges
+}
+
+func buildChapterMenuText(sess *mangaSession) string {
+	if len(sess.PageRanges) == 0 || sess.PageIndex < 0 || sess.PageIndex >= len(sess.PageRanges) {
+		return ""
+	}
+	r := sess.PageRanges[sess.PageIndex]
+	start, end := r[0], r[1]
+
+	var sb strings.Builder
+	sb.WriteString(fmt.Sprintf("*%s* (%d فصل متاح - صفحة %d/%d)\n", sess.Selected.Title, len(sess.Chapters), sess.PageIndex+1, len(sess.PageRanges)))
+	if sess.PageIndex == 0 {
+		sb.WriteString("_أحدث الفصول أولاً_\n\n")
+	} else {
+		sb.WriteString("\n")
+	}
+
+	for i := start; i < end; i++ {
+		sb.WriteString(formatMangaChapterLine(i, sess.Chapters[i]))
+		sb.WriteByte('\n')
+	}
+
+	sb.WriteString("\nاختر رقم القائمة (مثال: `1`) أو الفصل (`.فصل 15`)")
+	var nav []string
+	if sess.PageIndex+1 < len(sess.PageRanges) {
+		nav = append(nav, "اكتب `.قبل` للفصول الأقدم")
+	}
+	if sess.PageIndex > 0 {
+		nav = append(nav, "اكتب `.بعد` للفصول الأحدث")
+	}
+	if len(nav) > 0 {
+		sb.WriteString("\n" + strings.Join(nav, "  |  "))
+	}
+	return sb.String()
+}
+
+func presentChapterMenu(ctx *BotContext, sessKey string, tryEdit bool) {
+	mangaMu.Lock()
+	sess := mangaSessions[sessKey]
+	if sess == nil {
+		mangaMu.Unlock()
+		return
+	}
+	text := buildChapterMenuText(sess)
+	menuMsgID := sess.MenuMsgID
+	mangaMu.Unlock()
+
+	if text == "" {
+		return
+	}
+
+	if tryEdit && menuMsgID != "" {
+		editPayload := ctx.Client.BuildEdit(ctx.ChatID, menuMsgID, &waProto.Message{
+			ExtendedTextMessage: &waProto.ExtendedTextMessage{
+				Text: proto.String(text),
+			},
+		})
+		if _, err := ctx.Client.SendMessage(context.Background(), ctx.ChatID, editPayload); err == nil {
+			return
+		}
+	}
+
+	msg := &waProto.Message{
+		ExtendedTextMessage: &waProto.ExtendedTextMessage{
+			Text: proto.String(text),
+			ContextInfo: &waProto.ContextInfo{
+				StanzaID:      proto.String(ctx.Event.Info.ID),
+				Participant:   proto.String(ctx.Event.Info.Sender.String()),
+				QuotedMessage: ctx.Event.Message,
+			},
+		},
+	}
+	if resp, err := ctx.Client.SendMessage(context.Background(), ctx.ChatID, msg); err == nil {
+		mangaMu.Lock()
+		if s := mangaSessions[sessKey]; s != nil {
+			s.MenuMsgID = resp.ID
+		}
+		mangaMu.Unlock()
+	}
 }
 
 func downloadMangaPages(baseURL, hash string, files []string, useDataSaver bool) ([][]byte, error) {
@@ -399,7 +675,6 @@ func downloadMangaPages(baseURL, hash string, files []string, useDataSaver bool)
 	}
 	wg.Wait()
 
-	// Verify at least one page downloaded
 	count := 0
 	for _, p := range pages {
 		if len(p) > 0 {
@@ -471,26 +746,49 @@ func buildMangaPDF(pages [][]byte) ([]byte, error) {
 	return out.Bytes(), nil
 }
 
+type atHomeServerResp struct {
+	BaseURL string `json:"baseUrl"`
+	Chapter struct {
+		Hash      string   `json:"hash"`
+		Data      []string `json:"data"`
+		DataSaver []string `json:"dataSaver"`
+	} `json:"chapter"`
+}
+
+func fetchAtHomeServer(chapterIDs []string) (*atHomeServerResp, error) {
+	var lastErr error
+	for _, cid := range chapterIDs {
+		resp, err := mangaHTTP.Get("https://api.mangadex.org/at-home/server/" + cid)
+		if err != nil {
+			lastErr = err
+			continue
+		}
+		if resp.StatusCode != 200 {
+			resp.Body.Close()
+			lastErr = fmt.Errorf("status %d", resp.StatusCode)
+			continue
+		}
+		var atHome atHomeServerResp
+		decErr := json.NewDecoder(resp.Body).Decode(&atHome)
+		resp.Body.Close()
+		if decErr == nil && atHome.BaseURL != "" && (len(atHome.Chapter.Data) > 0 || len(atHome.Chapter.DataSaver) > 0) {
+			return &atHome, nil
+		}
+		lastErr = decErr
+	}
+	if lastErr == nil {
+		lastErr = fmt.Errorf("no chapter server available")
+	}
+	return nil, lastErr
+}
+
 func downloadAndSendMangaChapter(ctx *BotContext, mangaTitle string, ch mangaChapter) {
 	defer debug.FreeOSMemory()
 
-	resp, err := mangaHTTP.Get("https://api.mangadex.org/at-home/server/" + ch.ID)
+	candidateIDs := append([]string{ch.ID}, ch.BackupIDs...)
+	atHome, err := fetchAtHomeServer(candidateIDs)
 	if err != nil {
 		sendMessage(ctx, "تعذر جلب سيرفر صور الفصل.")
-		return
-	}
-	defer resp.Body.Close()
-
-	var atHome struct {
-		BaseURL string `json:"baseUrl"`
-		Chapter struct {
-			Hash      string   `json:"hash"`
-			Data      []string `json:"data"`
-			DataSaver []string `json:"dataSaver"`
-		} `json:"chapter"`
-	}
-	if err := json.NewDecoder(resp.Body).Decode(&atHome); err != nil || atHome.BaseURL == "" {
-		sendMessage(ctx, "تعذر قراءة بيانات صور الفصل.")
 		return
 	}
 
@@ -536,7 +834,10 @@ func downloadAndSendMangaChapter(ctx *BotContext, mangaTitle string, ch mangaCha
 	}
 
 	safeName := strings.ReplaceAll(mangaTitle, "/", "-")
-	fileName := fmt.Sprintf("%s - Ch %s.pdf", safeName, ch.Chapter)
+	if safeName == "" {
+		safeName = "Manga"
+	}
+	fileName := fmt.Sprintf("%s - Ch %s [%s].pdf", safeName, ch.Chapter, strings.ToUpper(ch.Lang))
 
 	docMsg := &waProto.DocumentMessage{
 		URL:           proto.String(up.URL),
