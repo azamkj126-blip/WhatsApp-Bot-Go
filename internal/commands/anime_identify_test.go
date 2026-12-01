@@ -2,6 +2,8 @@ package commands
 
 import (
 	"fmt"
+	"image"
+	"image/color"
 	"strings"
 	"testing"
 )
@@ -129,5 +131,24 @@ func TestTwoWordAliasesAndTTSHelpers(t *testing.T) {
 	}
 	if !containsCJK("ご注文はうさぎですか") || containsCJK("One Piece") {
 		t.Fatalf("unexpected containsCJK result")
+	}
+}
+
+func TestPixelArtAndPencilSketch(t *testing.T) {
+	src := image.NewRGBA(image.Rect(0, 0, 200, 120))
+	for y := 0; y < 120; y++ {
+		for x := 0; x < 200; x++ {
+			src.SetRGBA(x, y, color.RGBA{R: uint8((x * 255) / 200), G: uint8((y * 255) / 120), B: 140, A: 255})
+		}
+	}
+
+	pix := applyPixelArt(src, 40)
+	if pix.Bounds().Dx() < 200 || pix.Bounds().Dy() < 100 {
+		t.Fatalf("unexpected pixel art bounds: %v", pix.Bounds())
+	}
+
+	sketch := applyPencilSketch(src)
+	if sketch.Bounds().Dx() != 200 || sketch.Bounds().Dy() != 120 {
+		t.Fatalf("unexpected sketch bounds: %v", sketch.Bounds())
 	}
 }

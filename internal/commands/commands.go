@@ -282,7 +282,7 @@ var twoWordCommands = map[string]bool{
 	".كل الأقسام": true, ".قائمة الكراتين": true, ".حذف الاغنية": true, ".حذف روابطي": true,
 	".ملصق بصوت": true, ".qr code": true, ".فك qr": true, ".ريسيت لينك": true,
 	".فحص رابط": true, ".كشف المحذوف": true, ".مرة وحدة": true, ".مرة واحدة": true,
-	".كلمات فقط": true,
+	".كلمات فقط": true, ".بيكسل ارت": true, ".بيكسل آرت": true,
 }
 
 func resolveTwoWordCmd(parts []string) string {
@@ -603,6 +603,10 @@ func Handle(ctx *BotContext) {
 		HandleIdentifySong(ctx)
 	case ".فويس":
 		HandleTextToVoice(ctx)
+	case ".بيكسل ارت", ".بيكسل آرت", ".بيكسل":
+		HandlePixelArt(ctx)
+	case ".سكيتش", ".اسكتش":
+		HandlePencilSketch(ctx)
 	case ".رواية", ".كتاب":
 		HandleNovelCommand(ctx)
 	case ".فلم", ".فيلم", ".مسلسل", ".انمي", ".أنمي", ".كرتون", ".انمي_مدبلج":
@@ -1722,6 +1726,8 @@ func showCommands(ctx *BotContext) {
 ║ ◈ .عمل حزمة / .انهاء الحزمة / .الغاء الحزمة ┊ الحزم.
 ║ ◈ .زرف / .سرقة ┊ سحب ملصق بحقوقك.
 ║ ◈ .حقوق / .تعديل حقوق / .تعديل ملصق / .تعديل حزمة ┊ الحقوق.
+║ ◈ .بيكسل ارت [دقة] ┊ تحويل الصورة لـ Pixel Art.
+║ ◈ .سكيتش ┊ تحويل الصورة لرسم بالقلم الرصاص.
 ║ ◈ .قائمة الخطوط / .خط [رقم] [نص] ┊ زخرفة إنجليزية.
 ║
 ╠═══『 𖤐 05 | الذكاء، الصوتيات، QR والملفات 』
