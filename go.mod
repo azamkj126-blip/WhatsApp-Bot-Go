@@ -13,6 +13,7 @@ require (
 require (
 	filippo.io/edwards25519 v1.2.0 // indirect
 	github.com/PuerkitoBio/goquery v1.13.0 // indirect
+	github.com/abdullahdiaa/garabic v0.1.0 // indirect
 	github.com/alexgorbatchev/goshazam v0.8.1 // indirect
 	github.com/andybalholm/cascadia v1.3.4 // indirect
 	github.com/beeper/argo-go v1.1.2 // indirect

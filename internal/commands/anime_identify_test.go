@@ -162,3 +162,17 @@ func TestPixelArtAndPencilSketch(t *testing.T) {
 		t.Fatalf("unexpected stripped lyrics: %q", got)
 	}
 }
+
+func TestQuranSurahLookupAndPDF(t *testing.T) {
+	for _, q := range []string{"الفلق", "سورة الفلق", "الاخلاص", "113", "Al-Kahf"} {
+		if _, ok := findSurah(q); !ok {
+			t.Fatalf("expected surah match for %q", q)
+		}
+	}
+	pdfBytes, err := buildArabicDocumentPDF("سورة الفلق", "اختبار", [][2]string{
+		{"بِسْمِ اللَّهِ الرَّحْمَٰنِ الرَّحِيمِ", "قُلْ أَعُوذُ بِرَبِّ الْفَلَقِ (1) مِن شَرِّ مَا خَلَقَ (2)"},
+	})
+	if err != nil || len(pdfBytes) < 1000 || string(pdfBytes[:4]) != "%PDF" {
+		t.Fatalf("invalid generated Arabic PDF: err=%v len=%d", err, len(pdfBytes))
+	}
+}

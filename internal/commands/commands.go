@@ -283,7 +283,7 @@ var twoWordCommands = map[string]bool{
 	".ملصق بصوت": true, ".qr code": true, ".فك qr": true, ".ريسيت لينك": true,
 	".فحص رابط": true, ".كشف المحذوف": true, ".مرة وحدة": true, ".مرة واحدة": true,
 	".كلمات فقط": true, ".بيكسل ارت": true, ".بيكسل آرت": true,
-	".من هو": true, ".من هي": true,
+	".من هو": true, ".من هي": true, ".اسماء الله": true, ".أسماء الله": true,
 }
 
 func resolveTwoWordCmd(parts []string) string {
@@ -395,6 +395,9 @@ func Handle(ctx *BotContext) {
 		return
 	}
 	if HandleNovelSession(ctx) {
+		return
+	}
+	if HandleQuranSession(ctx) {
 		return
 	}
 	if ctx.Text == "" {
@@ -612,6 +615,16 @@ func Handle(ctx *BotContext) {
 		HandlePencilSketch(ctx)
 	case ".ويكيبيديا", ".ويكي", ".من هو", ".من هي":
 		HandleWikipedia(ctx)
+	case ".قران", ".قرآن":
+		HandleQuranCommand(ctx)
+	case ".سورة":
+		HandleSurahCommand(ctx)
+	case ".تفسير":
+		HandleTafsir(ctx)
+	case ".اسماء الله", ".أسماء الله":
+		HandleAsmaAlHusna(ctx)
+	case ".سيرة", ".السيرة":
+		HandleSeerah(ctx)
 	case ".رواية", ".كتاب":
 		HandleNovelCommand(ctx)
 	case ".فلم", ".فيلم", ".مسلسل", ".انمي", ".أنمي", ".كرتون", ".انمي_مدبلج":
@@ -1753,6 +1766,9 @@ func showCommands(ctx *BotContext) {
 ║ ◈ .ميتا / .card [اسم] ┊ يوغي يو وميتا ماستر.
 ║
 ╠═══『 𖤐 07 | الأدوات الإسلامية واليومية 』
+║ ◈ .قران / .سورة [اسم] ┊ القرآن 30 جزءاً أو سورة محددة PDF.
+║ ◈ .تفسير [سورة/آية] ┊ التفسير الميسر (مثال: .تفسير الكرسي).
+║ ◈ .اسماء الله / .سيرة [حدث] ┊ أسماء الله الحسنى والسيرة النبوية.
 ║ ◈ .حديث / .قائمة الاحاديث / .بحث قسم / .كل الاقسام
 ║ ◈ .مواعيد الصلاة [مدينة] / .توقيت [مدينة] / .طقس [مدينة]
 ║ ◈ .ذكرني اتصال / .ذكرني رسالة / .تذكير
