@@ -116,6 +116,39 @@ func extractYtDlpError(out []byte) string {
 	return s
 }
 
+func searchMetadata(target string, allowSCFallback bool, query string) (string, []byte) {
+	yt := ytDlpBin()
+	baseArgs := []string{target, "--dump-json", "--no-warnings", "--no-playlist", "--no-check-certificate"}
+
+	attempts := [][]string{
+		appendCookiesIfPresent(append(append([]string{}, baseArgs...), "--extractor-args", "youtube:player_client=tv_simply,web_safari,mweb")),
+		append(append([]string{}, baseArgs...), "--extractor-args", "youtube:player_client=tv_simply,android_vr"),
+		append(append([]string{}, baseArgs...), "--extractor-args", "youtube:player_client=ios,mweb"),
+		baseArgs,
+	}
+
+	var lastOut []byte
+	for _, args := range attempts {
+		out, err := exec.Command(yt, args...).CombinedOutput()
+		lastOut = out
+		if jsonStr := extractJSONLine(out); jsonStr != "" && err == nil {
+			return jsonStr, out
+		}
+		if jsonStr := extractJSONLine(out); jsonStr != "" {
+			return jsonStr, out
+		}
+	}
+
+	if allowSCFallback && query != "" && !isHTTPURL(query) {
+		scArgs := []string{"scsearch1:" + query, "--dump-json", "--no-warnings", "--no-playlist", "--no-check-certificate"}
+		out, _ := exec.Command(yt, scArgs...).CombinedOutput()
+		if jsonStr := extractJSONLine(out); jsonStr != "" {
+			return jsonStr, out
+		}
+	}
+	return "", lastOut
+}
+
 func HandleDownloadCommand(ctx *BotContext) bool {
 	text := strings.TrimSpace(ctx.Text)
 
@@ -133,23 +166,7 @@ func HandleDownloadCommand(ctx *BotContext) bool {
 		sendMessage(ctx, resolveCustomOutput(ctx, ".اغنية", "جاري البحث..."))
 
 		go func() {
-			yt := ytDlpBin()
-			baseArgs := []string{target, "--dump-json", "--no-warnings", "--no-playlist", "--no-check-certificate"}
-			argsWithClient := appendCookiesIfPresent(append(append([]string{}, baseArgs...), "--extractor-args", "youtube:player_client=android,web"))
-			out, errS := exec.Command(yt, argsWithClient...).CombinedOutput()
-			jsonStr := extractJSONLine(out)
-
-			// Fallback without custom player_client if search returned no JSON
-			if jsonStr == "" || errS != nil {
-				fallbackArgs := appendCookiesIfPresent(baseArgs)
-				out2, err2 := exec.Command(yt, fallbackArgs...).CombinedOutput()
-				if json2 := extractJSONLine(out2); json2 != "" {
-					jsonStr = json2
-					errS = err2
-				} else if jsonStr == "" {
-					out = out2
-				}
-			}
+			jsonStr, out := searchMetadata(target, true, query)
 
 			if jsonStr == "" {
 				errMsg := extractYtDlpError(out)
@@ -187,7 +204,7 @@ func HandleDownloadCommand(ctx *BotContext) bool {
 			if dlURL == "" {
 				dlURL = target
 			}
-			processDownload(ctx, dlURL, "audio")
+			processDownloadWithQuery(ctx, dlURL, "audio", query)
 		}()
 		return true
 	}
@@ -213,17 +230,42 @@ func HandleDownloadCommand(ctx *BotContext) bool {
 
 func runYtDlp(args []string) ([]byte, error) {
 	yt := ytDlpBin()
-	withClient := appendCookiesIfPresent(append([]string{"--extractor-args", "youtube:player_client=android,web"}, args...))
-	out, err := exec.Command(yt, withClient...).CombinedOutput()
-	if err == nil {
-		return out, nil
+	attempts := [][]string{
+		appendCookiesIfPresent(append([]string{"--extractor-args", "youtube:player_client=tv_simply,web_safari,mweb"}, args...)),
+		append([]string{"--extractor-args", "youtube:player_client=tv_simply,android_vr"}, args...),
+		append([]string{"--extractor-args", "youtube:player_client=ios,mweb"}, args...),
+		args,
 	}
-	plain := appendCookiesIfPresent(args)
-	out2, err2 := exec.Command(yt, plain...).CombinedOutput()
-	if err2 == nil {
-		return out2, nil
+	var lastOut []byte
+	var lastErr error
+	for _, cmdArgs := range attempts {
+		out, err := exec.Command(yt, cmdArgs...).CombinedOutput()
+		if err == nil {
+			return out, nil
+		}
+		lastOut = out
+		lastErr = err
 	}
-	return out, err
+	return lastOut, lastErr
+}
+
+func probeVideoMeta(path string) (uint32, uint32, uint32) {
+	fp := ffprobeBin()
+	out, err := exec.Command(fp, "-v", "error", "-select_streams", "v:0", "-show_entries", "stream=width,height,duration", "-of", "csv=p=0", path).Output()
+	if err != nil {
+		return 0, 0, 0
+	}
+	parts := strings.Split(strings.TrimSpace(string(out)), ",")
+	if len(parts) < 2 {
+		return 0, 0, 0
+	}
+	w, _ := strconv.Atoi(strings.TrimSpace(parts[0]))
+	h, _ := strconv.Atoi(strings.TrimSpace(parts[1]))
+	var dur float64
+	if len(parts) >= 3 {
+		dur, _ = strconv.ParseFloat(strings.TrimSpace(parts[2]), 64)
+	}
+	return uint32(w), uint32(h), uint32(dur)
 }
 
 func ensureWhatsAppMP4(rawPath string, finalPath string) (string, error) {
@@ -249,13 +291,14 @@ func ensureWhatsAppMP4(rawPath string, finalPath string) (string, error) {
 		return rawPath, nil
 	}
 
-	// Only transcode with strict low-RAM settings if file is <= 18MB (to never OOM 512MB Render)
-	if st, err := os.Stat(rawPath); err == nil && st.Size() <= 18*1024*1024 {
+	// Low-RAM transcode to baseline/main H.264 + AAC yuv420p for <= 25MB files
+	if st, err := os.Stat(rawPath); err == nil && st.Size() <= 25*1024*1024 {
 		cmd := exec.Command(ff,
 			"-y", "-i", rawPath,
 			"-threads", "1",
 			"-vf", "scale='min(480,iw)':-2",
-			"-c:v", "libx264", "-preset", "ultrafast", "-crf", "26",
+			"-c:v", "libx264", "-profile:v", "main", "-level", "3.1",
+			"-preset", "ultrafast", "-crf", "26",
 			"-x264-params", "rc-lookahead=5:sync-lookahead=0:bframes=0",
 			"-pix_fmt", "yuv420p",
 			"-c:a", "aac", "-b:a", "96k",
@@ -279,6 +322,10 @@ func ensureWhatsAppMP4(rawPath string, finalPath string) (string, error) {
 }
 
 func processDownload(ctx *BotContext, url string, mode string) {
+	processDownloadWithQuery(ctx, url, mode, "")
+}
+
+func processDownloadWithQuery(ctx *BotContext, url string, mode string, fallbackQuery string) {
 	tmpFile := "/tmp/dl_" + strconv.FormatInt(time.Now().UnixNano(), 10)
 	defer func() {
 		for _, ext := range []string{".mp4", "_wa.mp4", ".mp3", ".webm", ".m4a", ".mkv"} {
@@ -332,11 +379,30 @@ func processDownload(ctx *BotContext, url string, mode string) {
 		out, err = runYtDlp(args)
 	}
 
+	if err != nil && mode == "audio" && fallbackQuery != "" && !isHTTPURL(fallbackQuery) {
+		scArgs := []string{
+			"--ffmpeg-location", ff,
+			"--max-filesize", "30M",
+			"--no-warnings",
+			"--no-playlist",
+			"--no-check-certificate",
+			"-f", "bestaudio/best",
+			"-x",
+			"--audio-format", "mp3",
+			"scsearch1:" + fallbackQuery,
+			"-o", finalFile,
+		}
+		if scOut, scErr := exec.Command(ytDlpBin(), scArgs...).CombinedOutput(); scErr == nil {
+			err = nil
+			out = scOut
+		}
+	}
+
 	if err != nil {
 		if strings.Contains(string(out), "Unsupported URL") {
 			sendMessage(ctx, "الرابط غير مدعوم أو غير صحيح.")
 		} else if strings.Contains(string(out), "Sign in to confirm") || strings.Contains(string(out), "HTTP Error 403") || strings.Contains(string(out), "blocked") {
-			sendMessage(ctx, "تم حظر تحميل هذا الرابط مؤقتاً من قبل الموقع. جرب رابط آخر.")
+			sendMessage(ctx, "تم حظر تحميل هذا الرابط مؤقتاً من قبل الموقع. جرب رابط آخر أو حدث الكوكيز.")
 		} else {
 			sendMessage(ctx, "حدث خطأ أثناء التحميل:\n"+extractYtDlpError(out))
 		}
@@ -353,6 +419,11 @@ func processDownload(ctx *BotContext, url string, mode string) {
 		return
 	}
 
+	var vw, vh, vdur uint32
+	if mode == "video" {
+		vw, vh, vdur = probeVideoMeta(finalFile)
+	}
+
 	data, err := os.ReadFile(finalFile)
 	if err != nil {
 		sendMessage(ctx, "فشل في قراءة الملف بعد التحميل.")
@@ -360,7 +431,7 @@ func processDownload(ctx *BotContext, url string, mode string) {
 	}
 
 	if mode == "video" {
-		err = sendVideoDataGeneric(ctx, data)
+		err = sendVideoDataGeneric(ctx, data, vw, vh, vdur)
 	} else {
 		err = sendAudioData(ctx, data)
 	}
@@ -392,22 +463,30 @@ func sendAudioData(ctx *BotContext, data []byte) error {
 	return err
 }
 
-func sendVideoDataGeneric(ctx *BotContext, data []byte) error {
+func sendVideoDataGeneric(ctx *BotContext, data []byte, width uint32, height uint32, seconds uint32) error {
 	uploaded, err := ctx.Client.Upload(context.Background(), data, whatsmeow.MediaVideo)
 	if err != nil {
 		return err
 	}
-	msg := &waProto.Message{
-		VideoMessage: &waProto.VideoMessage{
-			URL:           proto.String(uploaded.URL),
-			DirectPath:    proto.String(uploaded.DirectPath),
-			MediaKey:      uploaded.MediaKey,
-			Mimetype:      proto.String("video/mp4"),
-			FileEncSHA256: uploaded.FileEncSHA256,
-			FileSHA256:    uploaded.FileSHA256,
-			FileLength:    proto.Uint64(uint64(len(data))),
-		},
+	vid := &waProto.VideoMessage{
+		URL:           proto.String(uploaded.URL),
+		DirectPath:    proto.String(uploaded.DirectPath),
+		MediaKey:      uploaded.MediaKey,
+		Mimetype:      proto.String("video/mp4"),
+		FileEncSHA256: uploaded.FileEncSHA256,
+		FileSHA256:    uploaded.FileSHA256,
+		FileLength:    proto.Uint64(uint64(len(data))),
 	}
+	if width > 0 {
+		vid.Width = proto.Uint32(width)
+	}
+	if height > 0 {
+		vid.Height = proto.Uint32(height)
+	}
+	if seconds > 0 {
+		vid.Seconds = proto.Uint32(seconds)
+	}
+	msg := &waProto.Message{VideoMessage: vid}
 	_, err = ctx.Client.SendMessage(context.Background(), ctx.ChatID, msg)
 	return err
 }
