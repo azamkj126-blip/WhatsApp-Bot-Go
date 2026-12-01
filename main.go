@@ -484,7 +484,15 @@ func eventHandler(client *whatsmeow.Client, evt interface{}) {
 
 		if v.Info.IsGroup && !store.IsGroupActivated(v.Info.Chat.String()) {
 			isActivating := false
-			if text == ".baymax" || text == ".buymax" {
+			firstTok := ""
+			if fields := strings.Fields(text); len(fields) > 0 {
+				firstTok = strings.ToLower(fields[0])
+			}
+			resolvedAct := store.GetAlias(senderID, firstTok)
+			if resolvedAct == firstTok {
+				resolvedAct = store.GetAlias(v.Info.Sender.ToNonAD().String(), firstTok)
+			}
+			if text == ".baymax" || text == ".buymax" || resolvedAct == ".baymax" || resolvedAct == ".buymax" {
 				store.ActivateGroup(v.Info.Chat.String())
 				store.SaveActivatedGroups(".")
 				isActivating = true

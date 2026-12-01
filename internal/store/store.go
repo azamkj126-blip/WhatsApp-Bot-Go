@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"strings"
 	"sync"
 )
 
@@ -355,10 +356,16 @@ func IsAllowed(id string) bool {
 func GetAlias(id, cmd string) string {
 	aliasMutex.RLock()
 	defer aliasMutex.RUnlock()
-	if userAliases, ok := CommandAliases[id]; ok {
-		for originalCmd, newCmd := range userAliases {
-			if cmd == newCmd {
-				return originalCmd
+	normCmd := strings.ToLower(strings.TrimSpace(cmd))
+	for _, key := range []string{id, "global"} {
+		if key == "" {
+			continue
+		}
+		if userAliases, ok := CommandAliases[key]; ok {
+			for originalCmd, newCmd := range userAliases {
+				if normCmd == strings.ToLower(strings.TrimSpace(newCmd)) {
+					return strings.ToLower(strings.TrimSpace(originalCmd))
+				}
 			}
 		}
 	}
@@ -367,10 +374,12 @@ func GetAlias(id, cmd string) string {
 
 func SetAlias(id, oldCmd, newCmd string, baseDir string) {
 	aliasMutex.Lock()
+	oldNorm := strings.ToLower(strings.TrimSpace(oldCmd))
+	newNorm := strings.ToLower(strings.TrimSpace(newCmd))
 	if CommandAliases[id] == nil {
 		CommandAliases[id] = make(map[string]string)
 	}
-	CommandAliases[id][oldCmd] = newCmd
+	CommandAliases[id][oldNorm] = newNorm
 	aliasMutex.Unlock()
 	SaveAliases(baseDir)
 }
@@ -378,9 +387,20 @@ func SetAlias(id, oldCmd, newCmd string, baseDir string) {
 func GetCustomOutput(id, cmd, defaultOut string) string {
 	OutputMutex.RLock()
 	defer OutputMutex.RUnlock()
-	if userOutputs, ok := CustomOutputs[id]; ok {
-		if out, exists := userOutputs[cmd]; exists {
-			return out
+	normCmd := strings.ToLower(strings.TrimSpace(cmd))
+	for _, key := range []string{id, "global"} {
+		if key == "" {
+			continue
+		}
+		if userOutputs, ok := CustomOutputs[key]; ok {
+			if out, exists := userOutputs[normCmd]; exists && out != "" {
+				return out
+			}
+			for k, out := range userOutputs {
+				if strings.ToLower(strings.TrimSpace(k)) == normCmd && out != "" {
+					return out
+				}
+			}
 		}
 	}
 	return defaultOut
@@ -388,10 +408,11 @@ func GetCustomOutput(id, cmd, defaultOut string) string {
 
 func SetCustomOutput(id, cmd, output string, baseDir string) {
 	OutputMutex.Lock()
+	normCmd := strings.ToLower(strings.TrimSpace(cmd))
 	if CustomOutputs[id] == nil {
 		CustomOutputs[id] = make(map[string]string)
 	}
-	CustomOutputs[id][cmd] = output
+	CustomOutputs[id][normCmd] = output
 	OutputMutex.Unlock()
 	SaveOutputs(baseDir)
 }

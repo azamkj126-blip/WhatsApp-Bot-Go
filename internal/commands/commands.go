@@ -193,6 +193,60 @@ func isAllowedUser(ctx *BotContext) bool {
 	return false
 }
 
+func senderKeys(ctx *BotContext) []string {
+	var keys []string
+	seen := make(map[string]bool)
+	add := func(k string) {
+		if k != "" && !seen[k] {
+			seen[k] = true
+			keys = append(keys, k)
+		}
+	}
+	if ctx != nil && ctx.Event != nil {
+		add(getLID(ctx, ctx.Sender))
+		add(ctx.Sender.ToNonAD().String())
+		if !ctx.Event.Info.SenderAlt.IsEmpty() {
+			add(ctx.Event.Info.SenderAlt.ToNonAD().String())
+		}
+	}
+	return keys
+}
+
+func resolveAlias(ctx *BotContext, cmd string) string {
+	norm := strings.ToLower(strings.TrimSpace(cmd))
+	for _, k := range senderKeys(ctx) {
+		if mapped := store.GetAlias(k, norm); mapped != norm {
+			return mapped
+		}
+	}
+	return norm
+}
+
+func resolveCustomOutput(ctx *BotContext, cmd, defaultOut string) string {
+	for _, k := range senderKeys(ctx) {
+		if out := store.GetCustomOutput(k, cmd, ""); out != "" {
+			return out
+		}
+	}
+	return defaultOut
+}
+
+func saveCustomOutput(ctx *BotContext, cmd, out string) {
+	lid := getLID(ctx, ctx.Sender)
+	store.SetCustomOutput(lid, cmd, out, ".")
+	if isAllowedUser(ctx) {
+		store.SetCustomOutput("global", cmd, out, ".")
+	}
+}
+
+func saveAlias(ctx *BotContext, oldCmd, newCmd string) {
+	lid := getLID(ctx, ctx.Sender)
+	store.SetAlias(lid, oldCmd, newCmd, ".")
+	if isAllowedUser(ctx) {
+		store.SetAlias("global", oldCmd, newCmd, ".")
+	}
+}
+
 func maybeSendEmiratiGhazal(ctx *BotContext) {
 	if ctx == nil {
 		return
@@ -255,6 +309,33 @@ func Handle(ctx *BotContext) {
 		}
 	}
 
+	if strings.TrimSpace(ctx.Text) != "" {
+		rawParts := strings.Fields(ctx.Text)
+		if len(rawParts) > 0 {
+			firstLower := strings.ToLower(rawParts[0])
+			resolved := resolveAlias(ctx, firstLower)
+			if resolved == firstLower && len(rawParts) > 1 {
+				twoLower := firstLower + " " + strings.ToLower(rawParts[1])
+				if r2 := resolveAlias(ctx, twoLower); r2 != twoLower {
+					rest := strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(ctx.Text), rawParts[0]))
+					rest = strings.TrimSpace(strings.TrimPrefix(rest, rawParts[1]))
+					if rest != "" {
+						ctx.Text = r2 + " " + rest
+					} else {
+						ctx.Text = r2
+					}
+				}
+			} else if resolved != firstLower {
+				rest := strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(ctx.Text), rawParts[0]))
+				if rest != "" {
+					ctx.Text = resolved + " " + rest
+				} else {
+					ctx.Text = resolved
+				}
+			}
+		}
+	}
+
 	if HandleMDMCommand(ctx) {
 		return
 	}
@@ -264,7 +345,8 @@ func Handle(ctx *BotContext) {
 	if HandleFontsCommand(ctx) {
 		return
 	}
-	if strings.HasPrefix(strings.TrimSpace(ctx.Text), ".baymax") || strings.HasPrefix(strings.TrimSpace(ctx.Text), ".buymax") {
+	trimmedLower := strings.ToLower(strings.TrimSpace(ctx.Text))
+	if trimmedLower == ".baymax" || strings.HasPrefix(trimmedLower, ".baymax ") || trimmedLower == ".buymax" || strings.HasPrefix(trimmedLower, ".buymax ") {
 		baymax(ctx)
 		return
 	}
@@ -330,7 +412,7 @@ func Handle(ctx *BotContext) {
 	}
 
 	// Map aliases
-	cmdName = store.GetAlias(getLID(ctx, ctx.Sender), cmdName)
+	cmdName = resolveAlias(ctx, cmdName)
 
 	if store.IsCommandBanned(getLID(ctx, ctx.Sender), cmdName) {
 		sendMessage(ctx, "أنت ممنوع من استخدام هذا الأمر.")
@@ -716,7 +798,7 @@ func kick(ctx *BotContext) {
 		if err != nil {
 			sendMessage(ctx, "ما قدرت أطرده، تأكد إني أدمن.")
 		} else {
-			outMsg := store.GetCustomOutput(getLID(ctx, ctx.Sender), ".طرد", "تم طرده بنجاح!")
+			outMsg := resolveCustomOutput(ctx, ".طرد", "تم طرده بنجاح!")
 			sendMessage(ctx, outMsg)
 		}
 	} else {
@@ -732,7 +814,7 @@ func mute(ctx *BotContext) {
 	targets := getTargets(ctx)
 	if len(targets) > 0 {
 		store.SetMuted(getLID(ctx, targets[0]), true, ".")
-		outMsg := store.GetCustomOutput(getLID(ctx, ctx.Sender), ".ميوت", "تم كتمه بنجاح!")
+		outMsg := resolveCustomOutput(ctx, ".ميوت", "تم كتمه بنجاح!")
 		sendMessage(ctx, outMsg)
 	}
 }
@@ -745,7 +827,7 @@ func unmute(ctx *BotContext) {
 	targets := getTargets(ctx)
 	if len(targets) > 0 {
 		store.SetMuted(getLID(ctx, targets[0]), false, ".")
-		outMsg := store.GetCustomOutput(getLID(ctx, ctx.Sender), ".فك ميوت", "تم فك الكتم بنجاح!")
+		outMsg := resolveCustomOutput(ctx, ".فك ميوت", "تم فك الكتم بنجاح!")
 		sendMessage(ctx, outMsg)
 	}
 }
@@ -756,18 +838,21 @@ func editAlias(ctx *BotContext) {
 	}
 	var newCmd, oldCmd string
 
-	// Explicit parsing for two-word commands without quote
 	trimmed := strings.TrimSpace(strings.TrimPrefix(ctx.Text, ".تعديل امر"))
 	if trimmed != "" {
 		parts := strings.Fields(trimmed)
-		if len(parts) >= 2 { // oldCmd newCmd
-			// check if it's a known two-word command
-			twcs := []string{".فك ميوت", ".تعديل امر", ".تعديل رد", ".تعديل حقوق", ".تعديل حقوقي", ".تعديل حزمة", ".تعديل ملصق", ".معلومات هبهبية", ".سحب اشراف", ".منع امر", ".منع منع", ".فك منع امر"}
+		if len(parts) >= 2 {
+			twcs := []string{".فك ميوت", ".تعديل امر", ".تعديل رد", ".تعديل حقوق", ".تعديل حقوقي", ".تعديل حزمة", ".تعديل ملصق", ".معلومات هبهبية", ".سحب اشراف", ".منع امر", ".منع منع", ".فك منع امر", ".سماح امر", ".اعرف الرقم", ".فك كومنت"}
 			isTwoWord := false
+			lowerTrimmed := strings.ToLower(trimmed)
 			for _, twc := range twcs {
-				if strings.HasPrefix(trimmed, twc+" ") {
+				if strings.HasPrefix(lowerTrimmed, twc+" ") {
 					oldCmd = twc
-					newCmd = strings.TrimSpace(strings.TrimPrefix(trimmed, twc))
+					rest := strings.TrimSpace(trimmed[len(twc):])
+					restFields := strings.Fields(rest)
+					if len(restFields) > 0 {
+						newCmd = restFields[0]
+					}
 					isTwoWord = true
 					break
 				}
@@ -776,14 +861,15 @@ func editAlias(ctx *BotContext) {
 				oldCmd = parts[0]
 				newCmd = parts[1]
 			}
-		} else if len(parts) == 1 { // only newCmd (replying)
+		} else if len(parts) == 1 {
 			newCmd = parts[0]
 		}
 	}
 
 	if oldCmd == "" {
-		if ext := ctx.Event.Message.GetExtendedTextMessage(); ext != nil {
-			if qm := ext.GetContextInfo().GetQuotedMessage(); qm != nil {
+		uMsg := UnwrapMessage(ctx.Event.Message)
+		if uMsg != nil && uMsg.GetExtendedTextMessage() != nil {
+			if qm := uMsg.GetExtendedTextMessage().GetContextInfo().GetQuotedMessage(); qm != nil {
 				quotedText := qm.GetConversation()
 				if quotedText == "" && qm.GetExtendedTextMessage() != nil {
 					quotedText = qm.GetExtendedTextMessage().GetText()
@@ -801,6 +887,11 @@ func editAlias(ctx *BotContext) {
 					"تم فك منع":       ".منع منع",
 					"جاري صنع الملصق": ".ملصق",
 					"يتم التعديل":     ".تعديل ملصق",
+					"هاي هبهب":        ".baymax",
+					"هاي عزام سينباي": ".baymax",
+					"تم رفع المشرف":   ".اشراف",
+					"تم قفل القروب":   ".قفل",
+					"تم فتح القروب":   ".فتح",
 				}
 				for def, cmd := range defaultMap {
 					if strings.Contains(quotedText, def) {
@@ -810,12 +901,17 @@ func editAlias(ctx *BotContext) {
 				}
 				if oldCmd == "" {
 					store.OutputMutex.RLock()
-					if userOutputs, ok := store.CustomOutputs[getLID(ctx, ctx.Sender)]; ok {
-						for cmd, out := range userOutputs {
-							if strings.Contains(quotedText, out) {
-								oldCmd = cmd
-								break
+					for _, k := range append(senderKeys(ctx), "global") {
+						if userOutputs, ok := store.CustomOutputs[k]; ok {
+							for cmd, out := range userOutputs {
+								if out != "" && strings.Contains(quotedText, out) {
+									oldCmd = cmd
+									break
+								}
 							}
+						}
+						if oldCmd != "" {
+							break
 						}
 					}
 					store.OutputMutex.RUnlock()
@@ -825,16 +921,18 @@ func editAlias(ctx *BotContext) {
 	}
 
 	if oldCmd != "" && newCmd != "" {
+		oldCmd = strings.ToLower(strings.TrimSpace(oldCmd))
+		newCmd = strings.ToLower(strings.TrimSpace(newCmd))
 		if !strings.HasPrefix(newCmd, ".") {
 			newCmd = "." + newCmd
 		}
 		if !strings.HasPrefix(oldCmd, ".") {
 			oldCmd = "." + oldCmd
 		}
-		store.SetAlias(getLID(ctx, ctx.Sender), oldCmd, newCmd, ".")
-		sendMessage(ctx, "تم تغيير اسم الأمر من "+oldCmd+" إلى "+newCmd+" بنجاح!")
+		saveAlias(ctx, oldCmd, newCmd)
+		sendMessage(ctx, "تم تغيير اسم الأمر من "+oldCmd+" إلى "+newCmd+" بنجاح! (الأمر القديم والجديد كلاهما شغال)")
 	} else {
-		sendMessage(ctx, "رد على رسالة البوت واكتب: .تعديل امر (الأمر الجديد)")
+		sendMessage(ctx, "رد على رسالة البوت واكتب: .تعديل امر (الأمر الجديد)\nأو اكتب: .تعديل امر .baymax .bay")
 	}
 }
 
@@ -842,20 +940,52 @@ func editOutput(ctx *BotContext) {
 	if !isAllowedUser(ctx) {
 		return
 	}
-	if len(ctx.Text) <= 10 {
-		sendMessage(ctx, "اكتب الرد الجديد!")
-		return
-	}
 	newOutput := strings.TrimSpace(strings.TrimPrefix(ctx.Text, ".تعديل رد"))
 	if newOutput == "" {
-		sendMessage(ctx, "اكتب الرد الجديد!")
+		sendMessage(ctx, "اكتب الرد الجديد!\nمثال: .تعديل رد .baymax هلا والله")
 		return
+	}
+
+	if strings.HasPrefix(newOutput, ".") {
+		var foundExplicitCmd string
+		var remainingText string
+		twcs := []string{".فك ميوت", ".تعديل امر", ".تعديل رد", ".تعديل حقوق", ".تعديل حقوقي", ".تعديل حزمة", ".تعديل ملصق", ".معلومات هبهبية", ".سحب اشراف", ".منع امر", ".منع منع", ".فك منع امر", ".سماح امر", ".اعرف الرقم", ".فك كومنت"}
+		lowerNew := strings.ToLower(newOutput)
+		for _, twc := range twcs {
+			if strings.HasPrefix(lowerNew, twc+" ") || strings.HasPrefix(lowerNew, twc+"\n") {
+				foundExplicitCmd = twc
+				remainingText = strings.TrimSpace(newOutput[len(twc):])
+				break
+			}
+		}
+		if foundExplicitCmd != "" && remainingText != "" {
+			saveCustomOutput(ctx, foundExplicitCmd, remainingText)
+			sendMessage(ctx, "تم تغيير رد الأمر "+foundExplicitCmd+" بنجاح!")
+			return
+		}
+
+		fields := strings.Fields(newOutput)
+		if len(fields) >= 2 {
+			explicitCmd := strings.ToLower(fields[0])
+			idx := strings.Index(newOutput, fields[0])
+			rest := strings.TrimSpace(newOutput[idx+len(fields[0]):])
+			if rest != "" {
+				saveCustomOutput(ctx, explicitCmd, rest)
+				if explicitCmd == ".baymax" {
+					saveCustomOutput(ctx, ".buymax", rest)
+				} else if explicitCmd == ".buymax" {
+					saveCustomOutput(ctx, ".baymax", rest)
+				}
+				sendMessage(ctx, "تم تغيير رد الأمر "+explicitCmd+" بنجاح!")
+				return
+			}
+		}
 	}
 
 	foundCmd := ""
-
-	if ext := ctx.Event.Message.GetExtendedTextMessage(); ext != nil {
-		if qm := ext.GetContextInfo().GetQuotedMessage(); qm != nil {
+	uMsg := UnwrapMessage(ctx.Event.Message)
+	if uMsg != nil && uMsg.GetExtendedTextMessage() != nil {
+		if qm := uMsg.GetExtendedTextMessage().GetContextInfo().GetQuotedMessage(); qm != nil {
 			quotedText := qm.GetConversation()
 			if quotedText == "" && qm.GetExtendedTextMessage() != nil {
 				quotedText = qm.GetExtendedTextMessage().GetText()
@@ -873,6 +1003,11 @@ func editOutput(ctx *BotContext) {
 				"تم فك منع":       ".منع منع",
 				"جاري صنع الملصق": ".ملصق",
 				"يتم التعديل":     ".تعديل ملصق",
+				"هاي هبهب":        ".baymax",
+				"هاي عزام سينباي": ".baymax",
+				"تم رفع المشرف":   ".اشراف",
+				"تم قفل القروب":   ".قفل",
+				"تم فتح القروب":   ".فتح",
 			}
 			for def, cmd := range defaultMap {
 				if strings.Contains(quotedText, def) {
@@ -882,12 +1017,17 @@ func editOutput(ctx *BotContext) {
 			}
 			if foundCmd == "" {
 				store.OutputMutex.RLock()
-				if userOutputs, ok := store.CustomOutputs[getLID(ctx, ctx.Sender)]; ok {
-					for cmd, out := range userOutputs {
-						if strings.Contains(quotedText, out) {
-							foundCmd = cmd
-							break
+				for _, k := range append(senderKeys(ctx), "global") {
+					if userOutputs, ok := store.CustomOutputs[k]; ok {
+						for cmd, out := range userOutputs {
+							if out != "" && strings.Contains(quotedText, out) {
+								foundCmd = cmd
+								break
+							}
 						}
+					}
+					if foundCmd != "" {
+						break
 					}
 				}
 				store.OutputMutex.RUnlock()
@@ -896,48 +1036,26 @@ func editOutput(ctx *BotContext) {
 	}
 
 	if foundCmd != "" {
-		store.SetCustomOutput(getLID(ctx, ctx.Sender), foundCmd, newOutput, ".")
+		saveCustomOutput(ctx, foundCmd, newOutput)
+		if foundCmd == ".baymax" {
+			saveCustomOutput(ctx, ".buymax", newOutput)
+		}
 		sendMessage(ctx, "تم تغيير رد الأمر "+foundCmd+" بنجاح!")
 		return
 	}
 
-	if strings.HasPrefix(newOutput, ".") {
-		var foundExplicitCmd string
-		var remainingText string
-		twcs := []string{".فك ميوت", ".تعديل امر", ".تعديل رد", ".تعديل حقوق", ".تعديل حقوقي", ".تعديل حزمة", ".تعديل ملصق", ".معلومات هبهبية", ".سحب اشراف", ".منع امر", ".منع منع", ".فك منع امر"}
-		for _, twc := range twcs {
-			if strings.HasPrefix(newOutput, twc+" ") {
-				foundExplicitCmd = twc
-				remainingText = strings.TrimSpace(strings.TrimPrefix(newOutput, twc))
-				break
-			}
-		}
-		if foundExplicitCmd != "" {
-			store.SetCustomOutput(getLID(ctx, ctx.Sender), foundExplicitCmd, remainingText, ".")
-			sendMessage(ctx, "تم تغيير رد الأمر "+foundExplicitCmd+" بنجاح!")
-			return
-		}
-
-		subParts := strings.SplitN(newOutput, " ", 2)
-		if len(subParts) == 2 {
-			store.SetCustomOutput(getLID(ctx, ctx.Sender), subParts[0], subParts[1], ".")
-			sendMessage(ctx, "تم تغيير رد الأمر "+subParts[0]+" بنجاح!")
-			return
-		}
-	}
-
-	sendMessage(ctx, "لازم ترد على رسالة للبوت وتكتب الأمر، أو تكتب: .تعديل رد .طرد الرد_الجديد")
+	sendMessage(ctx, "لازم ترد على رسالة للبوت وتكتب الأمر، أو تكتب: .تعديل رد .baymax الرد_الجديد")
 }
 
 func promote(ctx *BotContext) {
-	if !store.IsAllowed(getLID(ctx, ctx.Sender)) && !ctx.Event.Info.IsFromMe {
+	if !isAllowedUser(ctx) {
 		return
 	}
 	targets := getTargets(ctx)
 	if len(targets) > 0 {
 		_, err := ctx.Client.UpdateGroupParticipants(context.Background(), ctx.ChatID, targets, whatsmeow.ParticipantChangePromote)
 		if err == nil {
-			sendMessage(ctx, "تم رفع المشرف.")
+			sendMessage(ctx, resolveCustomOutput(ctx, ".اشراف", "تم رفع المشرف."))
 		}
 	}
 }
@@ -962,7 +1080,7 @@ func zarf(ctx *BotContext) {
 
 	if len(toKick) > 0 {
 		ctx.Client.UpdateGroupParticipants(context.Background(), ctx.ChatID, toKick, whatsmeow.ParticipantChangeRemove)
-		outMsg := store.GetCustomOutput(getLID(ctx, ctx.Sender), ".زرف", "تم زرف الجميع.")
+		outMsg := resolveCustomOutput(ctx, ".زرف", "تم زرف الجميع.")
 		sendMessage(ctx, outMsg)
 	}
 }
@@ -979,7 +1097,7 @@ func random(ctx *BotContext) {
 
 	chance := rand.Intn(100)
 	if chance < 40 {
-		outMsg := store.GetCustomOutput(getLID(ctx, ctx.Sender), ".random", "BANG!")
+		outMsg := resolveCustomOutput(ctx, ".random", "BANG!")
 		sendMessage(ctx, outMsg)
 		var toKick []types.JID
 		for _, p := range groupInfo.Participants {
@@ -992,7 +1110,7 @@ func random(ctx *BotContext) {
 			ctx.Client.UpdateGroupParticipants(context.Background(), ctx.ChatID, toKick, whatsmeow.ParticipantChangeRemove)
 		}
 	} else {
-		outMsg := store.GetCustomOutput(getLID(ctx, ctx.Sender), ".نجوت", "نجوت هالمرة!")
+		outMsg := resolveCustomOutput(ctx, ".نجوت", "نجوت هالمرة!")
 		sendMessage(ctx, outMsg)
 	}
 }
@@ -1260,10 +1378,10 @@ func makeSticker(ctx *BotContext) {
 	}
 
 	if isSteal {
-		outMsg := store.GetCustomOutput(getLID(ctx, ctx.Sender), ".تعديل ملصق", "يتم التعديل")
+		outMsg := resolveCustomOutput(ctx, ".تعديل ملصق", "يتم التعديل")
 		sendMessage(ctx, outMsg)
 	} else {
-		outMsg := store.GetCustomOutput(getLID(ctx, ctx.Sender), ".ملصق", "جاري صنع الملصق")
+		outMsg := resolveCustomOutput(ctx, ".ملصق", "جاري صنع الملصق")
 		sendMessage(ctx, outMsg)
 	}
 
@@ -1323,7 +1441,7 @@ func banCommand(ctx *BotContext) {
 	if len(targets) > 0 {
 		targetLID := getLID(ctx, targets[0])
 		store.SetCommandBan(targetLID, cmdToBan, true, ".")
-		outMsg := store.GetCustomOutput(getLID(ctx, ctx.Sender), ".منع امر", "تم منع الأمر بنجاح!")
+		outMsg := resolveCustomOutput(ctx, ".منع امر", "تم منع الأمر بنجاح!")
 		sendMessage(ctx, outMsg)
 	} else {
 		sendMessage(ctx, "لازم تمنشن الشخص اللي تبي تمنعه.")
@@ -1347,7 +1465,7 @@ func unbanCommand(ctx *BotContext) {
 	if len(targets) > 0 {
 		targetLID := getLID(ctx, targets[0])
 		store.SetCommandBan(targetLID, cmdToUnban, false, ".")
-		outMsg := store.GetCustomOutput(getLID(ctx, ctx.Sender), ".منع منع", "تم فك منع الأمر بنجاح!")
+		outMsg := resolveCustomOutput(ctx, ".منع منع", "تم فك منع الأمر بنجاح!")
 		sendMessage(ctx, outMsg)
 	} else {
 		sendMessage(ctx, "لازم تمنشن الشخص اللي تبي تفك منعه.")
@@ -1397,7 +1515,7 @@ func preventUser(ctx *BotContext) {
 	if len(targets) > 0 {
 		delete(store.AllowedUsers, getLID(ctx, targets[0]))
 		store.SaveAllowed(".")
-		outMsg := store.GetCustomOutput(getLID(ctx, ctx.Sender), ".منع", "تم منعه بنجاح!")
+		outMsg := resolveCustomOutput(ctx, ".منع", "تم منعه بنجاح!")
 		sendMessage(ctx, outMsg)
 	}
 }
@@ -1421,9 +1539,9 @@ func baymax(ctx *BotContext) {
 		return
 	}
 
-	out := store.GetCustomOutput(getLID(ctx, ctx.Sender), ".baymax", "")
+	out := resolveCustomOutput(ctx, ".baymax", "")
 	if out == "" {
-		out = store.GetCustomOutput(getLID(ctx, ctx.Sender), ".buymax", "")
+		out = resolveCustomOutput(ctx, ".buymax", "")
 	}
 	if out != "" {
 		sendMessage(ctx, out)
@@ -1893,7 +2011,7 @@ func demote(ctx *BotContext) {
 		if err != nil {
 			sendMessage(ctx, "ما قدرت أسحب إشرافه، تأكد إني أدمن.")
 		} else {
-			outMsg := store.GetCustomOutput(getLID(ctx, ctx.Sender), ".سحب اشراف", "تم سحب الإشراف بنجاح!")
+			outMsg := resolveCustomOutput(ctx, ".سحب اشراف", "تم سحب الإشراف بنجاح!")
 			sendMessage(ctx, outMsg)
 		}
 	} else {
@@ -2274,7 +2392,7 @@ func closeGroup(ctx *BotContext) {
 	if err != nil {
 		sendMessage(ctx, "فشل قفل القروب، تأكد إني أدمن!")
 	} else {
-		sendMessage(ctx, "تم قفل القروب بنجاح ")
+		sendMessage(ctx, resolveCustomOutput(ctx, ".قفل", "تم قفل القروب بنجاح "))
 	}
 }
 
@@ -2290,7 +2408,7 @@ func openGroup(ctx *BotContext) {
 	if err != nil {
 		sendMessage(ctx, "فشل فتح القروب، تأكد إني أدمن!")
 	} else {
-		sendMessage(ctx, "تم فتح القروب بنجاح ")
+		sendMessage(ctx, resolveCustomOutput(ctx, ".فتح", "تم فتح القروب بنجاح "))
 	}
 }
 
