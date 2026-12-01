@@ -4,9 +4,12 @@ import (
 	"encoding/json"
 	"fmt"
 	"io/ioutil"
+	"math"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
+	"strings"
 	"time"
 )
 
@@ -123,4 +126,62 @@ func GenerateSticker(inputData []byte, isVideo bool, pack string, author string)
 	}
 
 	return webpData, nil
+}
+
+func binOrPath(local string, fallback string) string {
+	if _, err := os.Stat(local); err == nil {
+		return local
+	}
+	return fallback
+}
+
+// ExtractStickerAudio extracts up to 5 seconds of mono Opus audio (.ogg) from a video if an audio stream exists.
+func ExtractStickerAudio(videoData []byte) ([]byte, uint32, error) {
+	if len(videoData) == 0 {
+		return nil, 0, nil
+	}
+	tmpDir := os.TempDir()
+	ts := time.Now().UnixNano()
+	inPath := filepath.Join(tmpDir, fmt.Sprintf("aud_in_%d.mp4", ts))
+	outPath := filepath.Join(tmpDir, fmt.Sprintf("aud_out_%d.ogg", ts))
+
+	if err := os.WriteFile(inPath, videoData, 0644); err != nil {
+		return nil, 0, err
+	}
+	defer os.Remove(inPath)
+	defer os.Remove(outPath)
+
+	fp := binOrPath("./ffprobe", "ffprobe")
+	ff := binOrPath("./ffmpeg", "ffmpeg")
+
+	// Check if input video has an audio stream
+	aProbe, err := exec.Command(fp, "-v", "error", "-select_streams", "a:0", "-show_entries", "stream=codec_name", "-of", "csv=p=0", inPath).Output()
+	if err != nil || strings.TrimSpace(string(aProbe)) == "" {
+		return nil, 0, nil
+	}
+
+	// Extract up to 5 seconds of mono Opus audio matching the animated WebP duration
+	cmd := exec.Command(ff, "-y", "-i", inPath, "-t", "5", "-vn", "-ac", "1", "-ar", "48000", "-c:a", "libopus", "-b:a", "32k", outPath)
+	if out, err := cmd.CombinedOutput(); err != nil {
+		return nil, 0, fmt.Errorf("ffmpeg audio extract failed: %v (%s)", err, string(out))
+	}
+
+	audioBytes, err := os.ReadFile(outPath)
+	if err != nil || len(audioBytes) == 0 {
+		return nil, 0, err
+	}
+
+	var sec uint32 = 1
+	if dOut, err := exec.Command(fp, "-v", "error", "-show_entries", "format=duration", "-of", "csv=p=0", outPath).Output(); err == nil {
+		if f, err := strconv.ParseFloat(strings.TrimSpace(string(dOut)), 64); err == nil && f > 0 {
+			r := uint32(math.Round(f))
+			if r < 1 {
+				r = 1
+			} else if r > 5 {
+				r = 5
+			}
+			sec = r
+		}
+	}
+	return audioBytes, sec, nil
 }

@@ -79,6 +79,10 @@ func eventHandler(client *whatsmeow.Client, evt interface{}) {
 					m = m.ViewOnceMessageV2Extension.Message
 					continue
 				}
+				if m.AudioStickerMessage != nil && m.AudioStickerMessage.Message != nil {
+					m = m.AudioStickerMessage.Message
+					continue
+				}
 				break
 			}
 			return m

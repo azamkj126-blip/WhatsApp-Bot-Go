@@ -16,6 +16,7 @@ import (
 
 	"go.mau.fi/whatsmeow"
 	waProto "go.mau.fi/whatsmeow/binary/proto"
+	"go.mau.fi/whatsmeow/proto/waE2E"
 	"go.mau.fi/whatsmeow/types"
 	"go.mau.fi/whatsmeow/types/events"
 	"google.golang.org/protobuf/proto"
@@ -138,6 +139,9 @@ func UnwrapMessage(msg *waProto.Message) *waProto.Message {
 	}
 	if msg.ViewOnceMessageV2 != nil && msg.ViewOnceMessageV2.Message != nil {
 		return UnwrapMessage(msg.ViewOnceMessageV2.Message)
+	}
+	if msg.AudioStickerMessage != nil && msg.AudioStickerMessage.Message != nil {
+		return UnwrapMessage(msg.AudioStickerMessage.Message)
 	}
 	return msg
 }
@@ -371,7 +375,7 @@ func Handle(ctx *BotContext) {
 
 	if len(parts) > 1 {
 		twoWordCmd := cmdName + " " + strings.ToLower(parts[1])
-		if twoWordCmd == ".مواعيد صلاة" || twoWordCmd == ".مشرفين القروبات" || twoWordCmd == ".تنظيف القروبات" || twoWordCmd == ".مواعيد الصلاة" || twoWordCmd == ".فك ميوت" || twoWordCmd == ".تعديل امر" || twoWordCmd == ".تعديل رد" || twoWordCmd == ".اعرف الرقم" || twoWordCmd == ".تعديل حقوق" || twoWordCmd == ".تعديل حقوقي" || twoWordCmd == ".تعديل حزمة" || twoWordCmd == ".تعديل ملصق" || twoWordCmd == ".معلومات هبهبية" || twoWordCmd == ".سحب اشراف" || twoWordCmd == ".منع امر" || twoWordCmd == ".منع منع" || twoWordCmd == ".فك منع امر" || twoWordCmd == ".سماح امر" || twoWordCmd == ".فك كومنت" || twoWordCmd == ".عمل حزمة" || twoWordCmd == ".صنع حزمة" || twoWordCmd == ".انهاء الحزمة" || twoWordCmd == ".إلغاء الحزمة" || twoWordCmd == ".الغاء الحزمة" || twoWordCmd == ".ذكرني اتصال" || twoWordCmd == ".ذكرني رسالة" || twoWordCmd == ".قائمة الاحاديث" || twoWordCmd == ".قائمة الأحاديث" || twoWordCmd == ".اسم pdf" || twoWordCmd == ".بحث قسم" || twoWordCmd == ".كل الاقسام" || twoWordCmd == ".كل الأقسام" || twoWordCmd == ".قائمة الكراتين" || twoWordCmd == ".حذف الاغنية" || twoWordCmd == ".حذف روابطي" {
+		if twoWordCmd == ".مواعيد صلاة" || twoWordCmd == ".مشرفين القروبات" || twoWordCmd == ".تنظيف القروبات" || twoWordCmd == ".مواعيد الصلاة" || twoWordCmd == ".فك ميوت" || twoWordCmd == ".تعديل امر" || twoWordCmd == ".تعديل رد" || twoWordCmd == ".اعرف الرقم" || twoWordCmd == ".تعديل حقوق" || twoWordCmd == ".تعديل حقوقي" || twoWordCmd == ".تعديل حزمة" || twoWordCmd == ".تعديل ملصق" || twoWordCmd == ".معلومات هبهبية" || twoWordCmd == ".سحب اشراف" || twoWordCmd == ".منع امر" || twoWordCmd == ".منع منع" || twoWordCmd == ".فك منع امر" || twoWordCmd == ".سماح امر" || twoWordCmd == ".فك كومنت" || twoWordCmd == ".عمل حزمة" || twoWordCmd == ".صنع حزمة" || twoWordCmd == ".انهاء الحزمة" || twoWordCmd == ".إلغاء الحزمة" || twoWordCmd == ".الغاء الحزمة" || twoWordCmd == ".ذكرني اتصال" || twoWordCmd == ".ذكرني رسالة" || twoWordCmd == ".قائمة الاحاديث" || twoWordCmd == ".قائمة الأحاديث" || twoWordCmd == ".اسم pdf" || twoWordCmd == ".بحث قسم" || twoWordCmd == ".كل الاقسام" || twoWordCmd == ".كل الأقسام" || twoWordCmd == ".قائمة الكراتين" || twoWordCmd == ".حذف الاغنية" || twoWordCmd == ".حذف روابطي" || twoWordCmd == ".ملصق بصوت" {
 			cmdName = twoWordCmd
 		}
 	}
@@ -386,7 +390,7 @@ func Handle(ctx *BotContext) {
 			cmdName = strings.ToLower(parts[0])
 			if len(parts) > 1 {
 				twoWordCmd := cmdName + " " + strings.ToLower(parts[1])
-				if twoWordCmd == ".مواعيد صلاة" || twoWordCmd == ".مشرفين القروبات" || twoWordCmd == ".تنظيف القروبات" || twoWordCmd == ".مواعيد الصلاة" || twoWordCmd == ".فك ميوت" || twoWordCmd == ".تعديل امر" || twoWordCmd == ".تعديل رد" || twoWordCmd == ".اعرف الرقم" || twoWordCmd == ".تعديل حقوق" || twoWordCmd == ".تعديل حقوقي" || twoWordCmd == ".تعديل حزمة" || twoWordCmd == ".تعديل ملصق" || twoWordCmd == ".معلومات هبهبية" || twoWordCmd == ".سحب اشراف" || twoWordCmd == ".منع امر" || twoWordCmd == ".منع منع" || twoWordCmd == ".فك منع امر" || twoWordCmd == ".سماح امر" || twoWordCmd == ".فك كومنت" || twoWordCmd == ".عمل حزمة" || twoWordCmd == ".صنع حزمة" || twoWordCmd == ".انهاء الحزمة" || twoWordCmd == ".إلغاء الحزمة" || twoWordCmd == ".الغاء الحزمة" || twoWordCmd == ".ذكرني اتصال" || twoWordCmd == ".ذكرني رسالة" || twoWordCmd == ".قائمة الاحاديث" || twoWordCmd == ".قائمة الأحاديث" || twoWordCmd == ".اسم pdf" || twoWordCmd == ".بحث قسم" || twoWordCmd == ".كل الاقسام" || twoWordCmd == ".كل الأقسام" || twoWordCmd == ".قائمة الكراتين" || twoWordCmd == ".حذف الاغنية" || twoWordCmd == ".حذف روابطي" {
+				if twoWordCmd == ".مواعيد صلاة" || twoWordCmd == ".مشرفين القروبات" || twoWordCmd == ".تنظيف القروبات" || twoWordCmd == ".مواعيد الصلاة" || twoWordCmd == ".فك ميوت" || twoWordCmd == ".تعديل امر" || twoWordCmd == ".تعديل رد" || twoWordCmd == ".اعرف الرقم" || twoWordCmd == ".تعديل حقوق" || twoWordCmd == ".تعديل حقوقي" || twoWordCmd == ".تعديل حزمة" || twoWordCmd == ".تعديل ملصق" || twoWordCmd == ".معلومات هبهبية" || twoWordCmd == ".سحب اشراف" || twoWordCmd == ".منع امر" || twoWordCmd == ".منع منع" || twoWordCmd == ".فك منع امر" || twoWordCmd == ".سماح امر" || twoWordCmd == ".فك كومنت" || twoWordCmd == ".عمل حزمة" || twoWordCmd == ".صنع حزمة" || twoWordCmd == ".انهاء الحزمة" || twoWordCmd == ".إلغاء الحزمة" || twoWordCmd == ".الغاء الحزمة" || twoWordCmd == ".ذكرني اتصال" || twoWordCmd == ".ذكرني رسالة" || twoWordCmd == ".قائمة الاحاديث" || twoWordCmd == ".قائمة الأحاديث" || twoWordCmd == ".اسم pdf" || twoWordCmd == ".بحث قسم" || twoWordCmd == ".كل الاقسام" || twoWordCmd == ".كل الأقسام" || twoWordCmd == ".قائمة الكراتين" || twoWordCmd == ".حذف الاغنية" || twoWordCmd == ".حذف روابطي" || twoWordCmd == ".ملصق بصوت" {
 					cmdName = twoWordCmd
 				}
 			}
@@ -675,7 +679,7 @@ func Handle(ctx *BotContext) {
 		if len(parts) > 2 && parts[1] == "رابط" && parts[2] == "القروب" {
 			revokeGroupLink(ctx)
 		}
-	case ".ملصق", ".sticker":
+	case ".ملصق", ".sticker", ".ملصق بصوت":
 		makeSticker(ctx)
 	case ".حقوق", ".تعديل حقوق", ".تعديل حقوقي":
 		editRights(ctx)
@@ -1209,6 +1213,76 @@ func pinterestSearch(ctx *BotContext) {
 	sendMessage(ctx, promptMsg)
 }
 
+func sendBuiltSticker(ctx *BotContext, mediaData []byte, isVideo bool, isRawSticker bool, pack string, author string, replyToMsg bool, preservedAudio *waProto.AudioMessage) error {
+	webpData, err := stickers.GenerateSticker(mediaData, isVideo, pack, author)
+	if err != nil {
+		return fmt.Errorf("generate sticker: %w", err)
+	}
+
+	resp, err := ctx.Client.Upload(context.Background(), webpData, whatsmeow.MediaImage)
+	if err != nil {
+		return fmt.Errorf("upload sticker: %w", err)
+	}
+
+	stickerMsg := &waProto.StickerMessage{
+		URL:           proto.String(resp.URL),
+		DirectPath:    proto.String(resp.DirectPath),
+		MediaKey:      resp.MediaKey,
+		Mimetype:      proto.String("image/webp"),
+		Width:         proto.Uint32(512),
+		Height:        proto.Uint32(512),
+		FileEncSHA256: resp.FileEncSHA256,
+		FileSHA256:    resp.FileSHA256,
+		FileLength:    proto.Uint64(uint64(len(webpData))),
+		IsAnimated:    proto.Bool(isVideo),
+	}
+	if replyToMsg {
+		stickerMsg.ContextInfo = &waProto.ContextInfo{
+			StanzaID:      proto.String(ctx.Event.Info.ID),
+			Participant:   proto.String(ctx.Event.Info.Sender.String()),
+			QuotedMessage: ctx.Event.Message,
+		}
+	}
+
+	if preservedAudio != nil {
+		stickerMsg.Audio = &waE2E.StickerMessage_AudioMessage{AudioMessage: preservedAudio}
+	} else if isVideo && !isRawSticker {
+		audioBytes, sec, aErr := stickers.ExtractStickerAudio(mediaData)
+		if aErr == nil && len(audioBytes) > 0 {
+			if audResp, uErr := ctx.Client.Upload(context.Background(), audioBytes, whatsmeow.MediaAudio); uErr == nil {
+				stickerMsg.Audio = &waE2E.StickerMessage_AudioMessage{
+					AudioMessage: &waProto.AudioMessage{
+						URL:           proto.String(audResp.URL),
+						DirectPath:    proto.String(audResp.DirectPath),
+						MediaKey:      audResp.MediaKey,
+						Mimetype:      proto.String("audio/ogg; codecs=opus"),
+						FileEncSHA256: audResp.FileEncSHA256,
+						FileSHA256:    audResp.FileSHA256,
+						FileLength:    proto.Uint64(uint64(len(audioBytes))),
+						Seconds:       proto.Uint32(sec),
+						PTT:           proto.Bool(false),
+					},
+				}
+			}
+		}
+	}
+
+	var outMsg *waProto.Message
+	if stickerMsg.Audio != nil {
+		outMsg = &waProto.Message{
+			AudioStickerMessage: &waProto.FutureProofMessage{
+				Message: &waProto.Message{
+					StickerMessage: stickerMsg,
+				},
+			},
+		}
+	} else {
+		outMsg = &waProto.Message{StickerMessage: stickerMsg}
+	}
+	_, err = ctx.Client.SendMessage(context.Background(), ctx.ChatID, outMsg)
+	return err
+}
+
 func makeSticker(ctx *BotContext) {
 	msg := ctx.Event.Message
 
@@ -1316,25 +1390,7 @@ func makeSticker(ctx *BotContext) {
 				if err != nil {
 					return
 				}
-				webpData, err := stickers.GenerateSticker(data, isVideoList[idx], rights["pack"], rights["author"])
-				if err == nil {
-					resp, err := ctx.Client.Upload(context.Background(), webpData, whatsmeow.MediaImage)
-					if err == nil {
-						stickerMsg := &waProto.StickerMessage{
-							URL:           proto.String(resp.URL),
-							DirectPath:    proto.String(resp.DirectPath),
-							MediaKey:      resp.MediaKey,
-							Mimetype:      proto.String("image/webp"),
-							FileEncSHA256: resp.FileEncSHA256,
-							FileSHA256:    resp.FileSHA256,
-							FileLength:    proto.Uint64(uint64(len(webpData))),
-							IsAnimated:    proto.Bool(isVideoList[idx]),
-						}
-						ctx.Client.SendMessage(context.Background(), ctx.ChatID, &waProto.Message{
-							StickerMessage: stickerMsg,
-						})
-					}
-				}
+				_ = sendBuiltSticker(ctx, data, isVideoList[idx], false, rights["pack"], rights["author"], false, nil)
 			}(i)
 		}
 		wg.Wait()
@@ -1344,6 +1400,8 @@ func makeSticker(ctx *BotContext) {
 	// Single processing
 	var mediaMsg whatsmeow.DownloadableMessage
 	var isVideo bool
+	var isRawSticker bool
+	var preservedAudio *waProto.AudioMessage
 
 	unwrappedMsg := UnwrapMessage(msg)
 
@@ -1353,6 +1411,8 @@ func makeSticker(ctx *BotContext) {
 			if qSticker := quoted.GetStickerMessage(); qSticker != nil {
 				mediaMsg = qSticker
 				isVideo = qSticker.GetIsAnimated()
+				isRawSticker = true
+				preservedAudio = qSticker.GetAudioMessage()
 			}
 		}
 		if mediaMsg == nil {
@@ -1381,6 +1441,8 @@ func makeSticker(ctx *BotContext) {
 			} else if qSticker := quoted.GetStickerMessage(); qSticker != nil {
 				mediaMsg = qSticker
 				isVideo = qSticker.GetIsAnimated()
+				isRawSticker = true
+				preservedAudio = qSticker.GetAudioMessage()
 			}
 		}
 		if mediaMsg == nil {
@@ -1403,37 +1465,13 @@ func makeSticker(ctx *BotContext) {
 		return
 	}
 
-	webpData, err := stickers.GenerateSticker(data, isVideo, rights["pack"], rights["author"])
-	if err != nil {
-		sendMessage(ctx, "فشل صنع الملصق.")
-		return
+	if err := sendBuiltSticker(ctx, data, isVideo, isRawSticker, rights["pack"], rights["author"], true, preservedAudio); err != nil {
+		if strings.Contains(err.Error(), "generate sticker") {
+			sendMessage(ctx, "فشل صنع الملصق.")
+		} else {
+			sendMessage(ctx, "فشل رفع الملصق.")
+		}
 	}
-
-	resp, err := ctx.Client.Upload(context.Background(), webpData, whatsmeow.MediaImage)
-	if err != nil {
-		sendMessage(ctx, "فشل رفع الملصق.")
-		return
-	}
-
-	stickerMsg := &waProto.StickerMessage{
-		URL:           proto.String(resp.URL),
-		DirectPath:    proto.String(resp.DirectPath),
-		MediaKey:      resp.MediaKey,
-		Mimetype:      proto.String("image/webp"),
-		FileEncSHA256: resp.FileEncSHA256,
-		FileSHA256:    resp.FileSHA256,
-		FileLength:    proto.Uint64(uint64(len(webpData))),
-		IsAnimated:    proto.Bool(isVideo),
-		ContextInfo: &waProto.ContextInfo{
-			StanzaID:      proto.String(ctx.Event.Info.ID),
-			Participant:   proto.String(ctx.Event.Info.Sender.String()),
-			QuotedMessage: ctx.Event.Message,
-		},
-	}
-
-	ctx.Client.SendMessage(context.Background(), ctx.ChatID, &waProto.Message{
-		StickerMessage: stickerMsg,
-	})
 }
 
 func banCommand(ctx *BotContext) {
@@ -1632,7 +1670,7 @@ func showCommands(ctx *BotContext) {
 .رقم [عدد] / .الجزء [عدد] / .حلقة [عدد] : اختيار العمل أو الجزء أو الحلقة
 
 [ 4. الملصقات والصور ]
-.ملصق / .sticker : تحويل صورة أو فيديو لملصق (بالرد)
+.ملصق / .ملصق بصوت / .sticker : تحويل صورة أو فيديو (مع صوته تلقائياً) لملصق (بالرد أو الإرسال)
 .عمل حزمة / .صنع حزمة : بدء جلسة صنع حزمة ملصقات
 .انهاء الحزمة / .الغاء الحزمة : إنهاء الحزمة وإرسالها أو إلغاؤها
 .زرف / .سرقة : سحب ملصق وتغيير حقوقه لحقوقك (بالرد)
