@@ -297,7 +297,7 @@ func ensureWhatsAppMP4(rawPath string, finalPath string) (string, error) {
 
 	// Fast video-copy + AAC audio transcode when H.264 video has Opus/MP3/Vorbis audio (any file size)
 	if isCompatVideo && !isCompatAudio {
-		if _, err := exec.Command(ff, "-y", "-i", rawPath, "-c:v", "copy", "-c:a", "aac", "-b:a", "128k", "-movflags", "+faststart", finalPath).CombinedOutput(); err == nil {
+		if _, err := exec.Command(ff, "-threads", "1", "-y", "-i", rawPath, "-map", "0:v:0", "-map", "0:a:0?", "-c:v", "copy", "-c:a", "aac", "-b:a", "128k", "-movflags", "+faststart", finalPath).CombinedOutput(); err == nil {
 			if st, err := os.Stat(finalPath); err == nil && st.Size() > 0 {
 				return finalPath, nil
 			}
@@ -309,6 +309,7 @@ func ensureWhatsAppMP4(rawPath string, finalPath string) (string, error) {
 		cmd := exec.Command(ff,
 			"-y", "-i", rawPath,
 			"-threads", "1",
+			"-map", "0:v:0", "-map", "0:a:0?",
 			"-vf", "scale='min(480,iw)':-2",
 			"-c:v", "libx264", "-profile:v", "main", "-level", "3.1",
 			"-preset", "ultrafast", "-crf", "26",
@@ -326,7 +327,7 @@ func ensureWhatsAppMP4(rawPath string, finalPath string) (string, error) {
 	}
 
 	// Fallback: remux container cleanly with faststart (and ensure AAC if audio isn't AAC)
-	remuxArgs := []string{"-y", "-i", rawPath, "-c:v", "copy"}
+	remuxArgs := []string{"-threads", "1", "-y", "-i", rawPath, "-map", "0:v:0", "-map", "0:a:0?", "-c:v", "copy"}
 	if aInfo != "" && !strings.Contains(aInfo, "aac") {
 		remuxArgs = append(remuxArgs, "-c:a", "aac", "-b:a", "128k")
 	} else {
@@ -344,10 +345,13 @@ func ensureWhatsAppMP4(rawPath string, finalPath string) (string, error) {
 func hasAudioStream(path string) bool {
 	fp := ffprobeBin()
 	out, err := exec.Command(fp, "-v", "error", "-select_streams", "a:0", "-show_entries", "stream=codec_type", "-of", "csv=p=0", path).Output()
-	if err != nil {
-		return true // don't false-reject if ffprobe itself failed
+	if err == nil {
+		return strings.TrimSpace(string(out)) != ""
 	}
-	return strings.TrimSpace(string(out)) != ""
+	// Fallback if ffprobe binary is missing: inspect ffmpeg -i stderr
+	ff := ffmpegBin()
+	ffOut, _ := exec.Command(ff, "-hide_banner", "-i", path).CombinedOutput()
+	return strings.Contains(string(ffOut), "Audio:")
 }
 
 func processDownload(ctx *BotContext, url string, mode string) {
@@ -377,7 +381,7 @@ func processDownloadWithQuery(ctx *BotContext, url string, mode string, fallback
 			"--no-warnings",
 			"--no-playlist",
 			"--no-check-certificate",
-			"-f", "bestvideo[vcodec^=avc1][height<=720]+bestaudio/bestvideo[height<=720]+bestaudio/best[vcodec^=avc1][acodec!=none][ext=mp4]/best[acodec!=none][vcodec!=none][ext=mp4]/best[acodec!=none][vcodec!=none]/best",
+			"-f", "bv*[vcodec^=avc1][height<=720]+ba/bv*[height<=720]+ba/b[acodec!=none][vcodec!=none][ext=mp4]/b[acodec!=none][vcodec!=none]/bv*+ba/b",
 			"--merge-output-format", "mp4",
 			url,
 			"-o", rawFile,

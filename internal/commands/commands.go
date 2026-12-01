@@ -282,6 +282,7 @@ var twoWordCommands = map[string]bool{
 	".كل الأقسام": true, ".قائمة الكراتين": true, ".حذف الاغنية": true, ".حذف روابطي": true,
 	".ملصق بصوت": true, ".qr code": true, ".فك qr": true, ".ريسيت لينك": true,
 	".فحص رابط": true, ".كشف المحذوف": true, ".مرة وحدة": true, ".مرة واحدة": true,
+	".كلمات فقط": true,
 }
 
 func resolveTwoWordCmd(parts []string) string {
@@ -789,6 +790,10 @@ func Handle(ctx *BotContext) {
 		setWelcomeFeature(ctx)
 	case ".كتم", ".عزل", ".حذف الاغنية":
 		HandleRemoveMusic(ctx)
+	case ".كاريوكي":
+		HandleKaraoke(ctx, false)
+	case ".اكابيلا", ".أكابيلا", ".كلمات فقط":
+		HandleKaraoke(ctx, true)
 	case ".اكيناتور", ".مارد", ".المارد":
 		HandleAkinator(ctx)
 	default:
@@ -1699,6 +1704,7 @@ func showCommands(ctx *BotContext) {
 ║ ◈ .اسم الاغنية / .شازام ┊ معرفة اسم الأغنية من صوت/فيديو.
 ║ ◈ .mp3 ┊ تحويل فيديو لصوت.
 ║ ◈ .عزل ┊ عزل الموسيقى عن الصوت.
+║ ◈ .كاريوكي / .اكابيلا ┊ فصل صوت المغني أو اللحن.
 ║ ◈ .بينتريست / .بحث [كلمة] ┊ بحث صور بينتريست.
 ║ ◈ .فوريو / .تطقيم / .random / /5 ┊ صور وGIF.
 ║
