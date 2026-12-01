@@ -1526,6 +1526,39 @@ func hebebiaAdd(ctx *BotContext) {
 	}
 }
 
+type revokeItem struct {
+	Sender types.JID
+	ID     string
+}
+
+func revokeMessagesFast(ctx *BotContext, items []revokeItem) {
+	if len(items) == 0 {
+		return
+	}
+	const workers = 20
+	ch := make(chan revokeItem, len(items))
+	for _, it := range items {
+		ch <- it
+	}
+	close(ch)
+
+	var wg sync.WaitGroup
+	n := workers
+	if len(items) < n {
+		n = len(items)
+	}
+	for i := 0; i < n; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for it := range ch {
+				ctx.Client.SendMessage(context.Background(), ctx.ChatID, ctx.Client.BuildRevoke(ctx.ChatID, it.Sender, it.ID))
+			}
+		}()
+	}
+	wg.Wait()
+}
+
 func handleDeleteMsgOrHebebia(ctx *BotContext) {
 	parts := strings.Fields(ctx.Text)
 
@@ -1551,22 +1584,16 @@ func handleDeleteMsgOrHebebia(ctx *BotContext) {
 
 			targetID := targetJID.ToNonAD().String()
 			history := store.GetHistory(ctx.ChatID.String())
-			var toDelete []string
+			var items []revokeItem
 			for i := len(history) - 1; i >= 0; i-- {
 				if history[i].Sender == targetID {
-					toDelete = append(toDelete, history[i].ID)
-					if len(toDelete) >= count {
+					items = append(items, revokeItem{Sender: targetJID, ID: history[i].ID})
+					if len(items) >= count {
 						break
 					}
 				}
 			}
-			if len(toDelete) > 0 {
-				go func() {
-					for _, msgID := range toDelete {
-						ctx.Client.SendMessage(context.Background(), ctx.ChatID, ctx.Client.BuildRevoke(ctx.ChatID, targetJID, msgID))
-					}
-				}()
-			}
+			go revokeMessagesFast(ctx, items)
 			return
 		} else if len(ctxInfo.GetMentionedJID()) > 0 {
 			if !store.IsAllowed(getLID(ctx, ctx.Sender)) && !ctx.Event.Info.IsFromMe {
@@ -1574,31 +1601,50 @@ func handleDeleteMsgOrHebebia(ctx *BotContext) {
 			}
 			count := 1
 			if len(parts) > 1 {
-				parsedCount, err := strconv.Atoi(parts[1])
-				if err == nil && parsedCount > 0 {
-					count = parsedCount
+				for _, p := range parts[1:] {
+					if parsedCount, err := strconv.Atoi(p); err == nil && parsedCount > 0 {
+						count = parsedCount
+						break
+					}
 				}
 			}
 			targetJID, _ := types.ParseJID(ctxInfo.GetMentionedJID()[0])
 			targetID := targetJID.ToNonAD().String()
 			history := store.GetHistory(ctx.ChatID.String())
-			var toDelete []string
+			var items []revokeItem
 			for i := len(history) - 1; i >= 0; i-- {
 				if history[i].Sender == targetID {
-					toDelete = append(toDelete, history[i].ID)
-					if len(toDelete) >= count {
+					items = append(items, revokeItem{Sender: targetJID, ID: history[i].ID})
+					if len(items) >= count {
 						break
 					}
 				}
 			}
-			if len(toDelete) > 0 {
-				go func() {
-					for _, msgID := range toDelete {
-						ctx.Client.SendMessage(context.Background(), ctx.ChatID, ctx.Client.BuildRevoke(ctx.ChatID, targetJID, msgID))
-					}
-				}()
-			}
+			go revokeMessagesFast(ctx, items)
 			return
+		}
+	}
+
+	// .حذف <N> بدون ريبلاي أو منشن: حذف آخر N رسالة في القروب بسرعة
+	if len(parts) > 1 {
+		if count, err := strconv.Atoi(parts[1]); err == nil && count > 0 {
+			if store.IsAllowed(getLID(ctx, ctx.Sender)) || ctx.Event.Info.IsFromMe {
+				history := store.GetHistory(ctx.ChatID.String())
+				if len(history) > 0 {
+					var items []revokeItem
+					for i := len(history) - 1; i >= 0; i-- {
+						senderJID, err := types.ParseJID(history[i].Sender)
+						if err == nil {
+							items = append(items, revokeItem{Sender: senderJID, ID: history[i].ID})
+							if len(items) >= count {
+								break
+							}
+						}
+					}
+					go revokeMessagesFast(ctx, items)
+					return
+				}
+			}
 		}
 	}
 
