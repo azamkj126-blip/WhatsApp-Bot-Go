@@ -281,6 +281,7 @@ var twoWordCommands = map[string]bool{
 	".بحث قسم": true, ".كل الاقسام": true,
 	".كل الأقسام": true, ".قائمة الكراتين": true, ".حذف الاغنية": true, ".حذف روابطي": true,
 	".ملصق بصوت": true, ".qr code": true, ".فك qr": true, ".ريسيت لينك": true,
+	".فحص رابط": true, ".كشف المحذوف": true, ".مرة وحدة": true, ".مرة واحدة": true,
 }
 
 func resolveTwoWordCmd(parts []string) string {
@@ -670,6 +671,12 @@ func Handle(ctx *BotContext) {
 		HandleQRCode(ctx)
 	case ".فك qr":
 		HandleDecodeQR(ctx)
+	case ".فحص رابط":
+		HandleLinkCheck(ctx)
+	case ".مرة وحدة", ".مرة واحدة":
+		HandleRetrieveViewOnce(ctx)
+	case ".كشف المحذوف", ".محذوف":
+		HandleAntiDeleteCommand(ctx)
 	case ".نص", ".تفريغ", ".لخص", ".دبلج":
 		targetLang := "ar"
 		if len(parts) > 1 {
@@ -1718,6 +1725,8 @@ func showCommands(ctx *BotContext) {
 ║ ◈ .pdf / .اسم pdf ┊ تحويل الصور لـ PDF.
 ║ ◈ .qr code [رابط] / .qr ┊ إنشاء رمز QR.
 ║ ◈ .فك qr ┊ قراءة QR من صورة أو ملصق.
+║ ◈ .فحص رابط [رابط] ┊ فحص أمان الرابط والتحويلات.
+║ ◈ .كشف المحذوف / .محذوف ┊ كشف الرسائل المحذوفة (أو .محذوف خاص).
 ║
 ╠═══『 𖤐 06 | الألعاب ويوغي يو 』
 ║ ◈ .القائمة / .اوامر اللعبة ┊ ألعاب القروب.

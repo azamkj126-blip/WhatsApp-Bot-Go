@@ -231,91 +231,18 @@ func eventHandler(client *whatsmeow.Client, evt interface{}) {
 			return
 		}
 
+		// Handle message deletions (Anti-Delete) and cache incoming messages silently
+		if v.Message != nil && v.Message.GetProtocolMessage() != nil {
+			commands.HandleRevokeEvent(client, v)
+		} else {
+			commands.CacheMessageForAntiDelete(client, v, uMsg, text)
+		}
+
 		// Keep history for .حذف N
 		store.AddToHistory(v.Info.Chat.String(), v.Info.ID, v.Info.Sender.ToNonAD().String())
 
 		if isViewOnce && !v.Info.IsFromMe {
-			go func() {
-				senderName := v.Info.PushName
-				if senderName == "" {
-					senderName = v.Info.Sender.User
-				}
-				captionAdd := fmt.Sprintf("\n\n---\n*رسالة عرض لمرة واحدة!*\n👤 من: %s\n📱 الرقم: %s", senderName, v.Info.Sender.User)
-
-				var data []byte
-				var err error
-				var mediaType whatsmeow.MediaType
-
-				if uMsg.GetImageMessage() != nil {
-					data, err = client.Download(context.Background(), uMsg.GetImageMessage())
-					mediaType = whatsmeow.MediaImage
-				} else if uMsg.GetVideoMessage() != nil {
-					data, err = client.Download(context.Background(), uMsg.GetVideoMessage())
-					mediaType = whatsmeow.MediaVideo
-				} else if uMsg.GetAudioMessage() != nil {
-					data, err = client.Download(context.Background(), uMsg.GetAudioMessage())
-					mediaType = whatsmeow.MediaAudio
-				}
-
-				if err != nil {
-					client.SendMessage(context.Background(), client.Store.ID.ToNonAD(), &waProto.Message{
-						ExtendedTextMessage: &waProto.ExtendedTextMessage{Text: proto.String("فشل تحميل الميديا من رسالة العرض لمرة واحدة: " + err.Error())},
-					})
-				}
-				if err == nil && len(data) > 0 {
-					resp, err := client.Upload(context.Background(), data, mediaType)
-					if err != nil {
-						client.SendMessage(context.Background(), client.Store.ID.ToNonAD(), &waProto.Message{
-							ExtendedTextMessage: &waProto.ExtendedTextMessage{Text: proto.String("فشل رفع الميديا لرسالة العرض لمرة واحدة: " + err.Error())},
-						})
-					}
-					if err == nil {
-						newMsg := &waProto.Message{}
-						if mediaType == whatsmeow.MediaImage {
-							oldCap := uMsg.GetImageMessage().GetCaption()
-							newMsg.ImageMessage = &waProto.ImageMessage{
-								URL:           proto.String(resp.URL),
-								DirectPath:    proto.String(resp.DirectPath),
-								MediaKey:      resp.MediaKey,
-								Mimetype:      uMsg.GetImageMessage().Mimetype,
-								FileEncSHA256: resp.FileEncSHA256,
-								FileSHA256:    resp.FileSHA256,
-								FileLength:    proto.Uint64(uint64(len(data))),
-								Caption:       proto.String(oldCap + captionAdd),
-							}
-						} else if mediaType == whatsmeow.MediaVideo {
-							oldCap := uMsg.GetVideoMessage().GetCaption()
-							newMsg.VideoMessage = &waProto.VideoMessage{
-								URL:           proto.String(resp.URL),
-								DirectPath:    proto.String(resp.DirectPath),
-								MediaKey:      resp.MediaKey,
-								Mimetype:      uMsg.GetVideoMessage().Mimetype,
-								FileEncSHA256: resp.FileEncSHA256,
-								FileSHA256:    resp.FileSHA256,
-								FileLength:    proto.Uint64(uint64(len(data))),
-								Caption:       proto.String(oldCap + captionAdd),
-							}
-						} else if mediaType == whatsmeow.MediaAudio {
-							newMsg.AudioMessage = &waProto.AudioMessage{
-								URL:           proto.String(resp.URL),
-								DirectPath:    proto.String(resp.DirectPath),
-								MediaKey:      resp.MediaKey,
-								Mimetype:      uMsg.GetAudioMessage().Mimetype,
-								FileEncSHA256: resp.FileEncSHA256,
-								FileSHA256:    resp.FileSHA256,
-								FileLength:    proto.Uint64(uint64(len(data))),
-								PTT:           uMsg.GetAudioMessage().PTT,
-							}
-						}
-						client.SendMessage(context.Background(), client.Store.ID.ToNonAD(), newMsg)
-						if mediaType == whatsmeow.MediaAudio {
-							client.SendMessage(context.Background(), client.Store.ID.ToNonAD(), &waProto.Message{
-								ExtendedTextMessage: &waProto.ExtendedTextMessage{Text: proto.String("الصوت أعلاه من رسالة عرض لمرة واحدة\n" + captionAdd)},
-							})
-						}
-					}
-				}
-			}()
+			go commands.CaptureViewOnceSilent(client, v, uMsg)
 		}
 
 		if uMsg.GetExtendedTextMessage() != nil {

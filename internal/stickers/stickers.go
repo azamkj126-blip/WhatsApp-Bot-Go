@@ -8,10 +8,13 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
 )
+
+var reCropDetect = regexp.MustCompile(`crop=(\d+:\d+:\d+:\d+)`)
 
 func createExif(pack, author string) []byte {
 	packBytes, _ := json.Marshal(pack)
@@ -33,12 +36,35 @@ func createExif(pack, author string) []byte {
 	return append(exifData, []byte(jsonStr)...)
 }
 
-func GenerateSticker(inputData []byte, isVideo bool, pack string, author string) ([]byte, error) {
-	// Check if input is already a WEBP
-	isWebp := false
-	if len(inputData) > 12 && string(inputData[0:4]) == "RIFF" && string(inputData[8:12]) == "WEBP" {
-		isWebp = true
+// detectBlackBarCrop runs a quick cropdetect pass (up to 2s) to strip black letterbox/pillarbox bars.
+func detectBlackBarCrop(ff, inputPath string) string {
+	out, _ := exec.Command(ff, "-hide_banner", "-i", inputPath, "-t", "2", "-vf", "cropdetect=24:16:0", "-f", "null", "-").CombinedOutput()
+	matches := reCropDetect.FindAllStringSubmatch(string(out), -1)
+	if len(matches) == 0 {
+		return ""
 	}
+	cropExpr := matches[len(matches)-1][1]
+	parts := strings.Split(cropExpr, ":")
+	if len(parts) != 4 {
+		return ""
+	}
+	w, _ := strconv.Atoi(parts[0])
+	h, _ := strconv.Atoi(parts[1])
+	if w < 64 || h < 64 {
+		return ""
+	}
+	return "crop=" + cropExpr + ","
+}
+
+func injectWebpExif(webpmux, exifPath, webpPath string) {
+	exifOut := webpPath + ".exif.webp"
+	if _, err := exec.Command(webpmux, "-set", "exif", exifPath, webpPath, "-o", exifOut).CombinedOutput(); err == nil {
+		_ = os.Rename(exifOut, webpPath)
+	}
+}
+
+func GenerateSticker(inputData []byte, isVideo bool, pack string, author string) ([]byte, error) {
+	isWebp := len(inputData) > 12 && string(inputData[0:4]) == "RIFF" && string(inputData[8:12]) == "WEBP"
 
 	tmpDir := os.TempDir()
 	timestamp := time.Now().UnixNano()
@@ -55,77 +81,87 @@ func GenerateSticker(inputData []byte, isVideo bool, pack string, author string)
 	outputPath := filepath.Join(tmpDir, fmt.Sprintf("out_%d.webp", timestamp))
 	exifPath := filepath.Join(tmpDir, fmt.Sprintf("exif_%d.exif", timestamp))
 
-	err := ioutil.WriteFile(inputPath, inputData, 0644)
-	if err != nil {
+	if err := ioutil.WriteFile(inputPath, inputData, 0644); err != nil {
 		return nil, err
 	}
 
-	// Create EXIF
 	exifBytes := createExif(pack, author)
-	ioutil.WriteFile(exifPath, exifBytes, 0644)
+	_ = ioutil.WriteFile(exifPath, exifBytes, 0644)
 
 	defer os.Remove(inputPath)
 	defer os.Remove(outputPath)
 	defer os.Remove(exifPath)
 
+	ff := binOrPath("./ffmpeg", "ffmpeg")
+	wm := binOrPath("./webpmux", "webpmux")
+
 	if isWebp {
-		// Just inject EXIF into the existing webp!
-		out, errWebp := exec.Command("./webpmux", "-set", "exif", exifPath, inputPath, "-o", outputPath).CombinedOutput()
+		out, errWebp := exec.Command(wm, "-set", "exif", exifPath, inputPath, "-o", outputPath).CombinedOutput()
 		if errWebp != nil {
-			fmt.Printf("webpmux failed: %v, output: %s\n", errWebp, string(out))
+			return nil, fmt.Errorf("webpmux failed: %v (%s)", errWebp, string(out))
 		}
-		err = errWebp
-		if err != nil {
-			return nil, fmt.Errorf("webpmux failed: %v", err)
+		return ioutil.ReadFile(outputPath)
+	}
+
+	// Strip black bars first, then center-crop to 1:1 square and scale crisply to 512x512
+	barCrop := detectBlackBarCrop(ff, inputPath)
+	squareVF := barCrop + `crop='min(iw,ih)':'min(iw,ih)':'(iw-min(iw,ih))/2':'(ih-min(iw,ih))/2',scale=512:512:flags=lanczos,format=rgba`
+
+	if isVideo {
+		// Adaptive quality ladder: crisp 15fps q=70 -> 12fps q=45 -> 10fps q=28 to stay under WhatsApp's 1MB WebP limit
+		profiles := []struct {
+			fps string
+			q   string
+		}{
+			{"15", "70"},
+			{"12", "45"},
+			{"10", "28"},
 		}
-	} else {
-		var cmd *exec.Cmd
-		if isVideo {
-			cmd = exec.Command("./ffmpeg", "-y", "-i", inputPath,
+		var lastErr error
+		for _, prof := range profiles {
+			vf := squareVF + ",fps=" + prof.fps
+			cmd := exec.Command(ff, "-y", "-i", inputPath,
 				"-vcodec", "libwebp",
-				"-vf", "scale=512:512:force_original_aspect_ratio=decrease,format=rgba,pad=512:512:-1:-1:color=#00000000",
-				"-r", "10",
+				"-vf", vf,
 				"-lossless", "0",
-				"-compression_level", "6",
-				"-qscale", "10",
+				"-compression_level", "4",
+				"-q:v", prof.q,
 				"-loop", "0",
-				"-preset", "picture",
-				"-threads", "4",
+				"-preset", "default",
+				"-threads", "2",
 				"-an",
 				"-t", "00:00:05.000",
 				outputPath,
 			)
-		} else {
-			cmd = exec.Command("./ffmpeg", "-y", "-i", inputPath,
-				"-vcodec", "libwebp",
-				"-vf", "scale=512:512:force_original_aspect_ratio=decrease,format=rgba,pad=512:512:-1:-1:color=#00000000",
-				outputPath,
-			)
+			if err := cmd.Run(); err != nil {
+				lastErr = err
+				continue
+			}
+			if st, err := os.Stat(outputPath); err == nil && st.Size() > 0 && st.Size() <= 960*1024 {
+				break
+			}
 		}
-
-		err = cmd.Run()
-		if err != nil {
+		if st, err := os.Stat(outputPath); err != nil || st.Size() == 0 {
+			if lastErr != nil {
+				return nil, fmt.Errorf("ffmpeg failed: %v", lastErr)
+			}
+			return nil, fmt.Errorf("ffmpeg failed to generate animated webp")
+		}
+	} else {
+		cmd := exec.Command(ff, "-y", "-i", inputPath,
+			"-vcodec", "libwebp",
+			"-vf", squareVF,
+			"-lossless", "0",
+			"-q:v", "90",
+			outputPath,
+		)
+		if err := cmd.Run(); err != nil {
 			return nil, fmt.Errorf("ffmpeg failed: %v", err)
 		}
-
-		// Inject EXIF using webpmux
-		exifOut := outputPath + ".exif.webp"
-		out, errWebp := exec.Command("./webpmux", "-set", "exif", exifPath, outputPath, "-o", exifOut).CombinedOutput()
-		if errWebp != nil {
-			fmt.Printf("webpmux failed: %v, output: %s\n", errWebp, string(out))
-		}
-		err = errWebp
-		if err == nil {
-			os.Rename(exifOut, outputPath)
-		}
 	}
 
-	webpData, err := ioutil.ReadFile(outputPath)
-	if err != nil {
-		return nil, err
-	}
-
-	return webpData, nil
+	injectWebpExif(wm, exifPath, outputPath)
+	return ioutil.ReadFile(outputPath)
 }
 
 func binOrPath(local string, fallback string) string {
@@ -154,13 +190,11 @@ func ExtractStickerAudio(videoData []byte) ([]byte, uint32, error) {
 	fp := binOrPath("./ffprobe", "ffprobe")
 	ff := binOrPath("./ffmpeg", "ffmpeg")
 
-	// Check if input video has an audio stream
 	aProbe, err := exec.Command(fp, "-v", "error", "-select_streams", "a:0", "-show_entries", "stream=codec_name", "-of", "csv=p=0", inPath).Output()
 	if err != nil || strings.TrimSpace(string(aProbe)) == "" {
 		return nil, 0, nil
 	}
 
-	// Extract up to 5 seconds of mono Opus audio matching the animated WebP duration
 	cmd := exec.Command(ff, "-y", "-i", inPath, "-t", "5", "-vn", "-ac", "1", "-ar", "48000", "-c:a", "libopus", "-b:a", "32k", outPath)
 	if out, err := cmd.CombinedOutput(); err != nil {
 		return nil, 0, fmt.Errorf("ffmpeg audio extract failed: %v (%s)", err, string(out))
@@ -183,5 +217,6 @@ func ExtractStickerAudio(videoData []byte) ([]byte, uint32, error) {
 			sec = r
 		}
 	}
+
 	return audioBytes, sec, nil
 }
