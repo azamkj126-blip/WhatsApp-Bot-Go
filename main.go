@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"math/rand"
 	"net/http"
@@ -832,8 +833,29 @@ func eventHandler(client *whatsmeow.Client, evt interface{}) {
 }
 
 var (
-	container *sqlstore.Container
+	container      *sqlstore.Container
+	activeClient   *whatsmeow.Client
+	activeClientMu sync.RWMutex
+	waCheckMu      sync.Mutex
 )
+
+func setActiveClient(c *whatsmeow.Client) {
+	activeClientMu.Lock()
+	activeClient = c
+	activeClientMu.Unlock()
+}
+
+func getActiveClient() *whatsmeow.Client {
+	activeClientMu.RLock()
+	defer activeClientMu.RUnlock()
+	return activeClient
+}
+
+func writeJSON(w http.ResponseWriter, status int, payload interface{}) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(payload)
+}
 
 func startRenderServer() {
 	port := os.Getenv("PORT")
@@ -875,10 +897,59 @@ func startRenderServer() {
 				time.Sleep(1 * time.Second)
 			}
 			if newClient.Store.ID != nil {
+				setActiveClient(newClient)
 				newClient.AddEventHandler(func(evt interface{}) { eventHandler(newClient, evt) })
 				fmt.Printf("تم تسجيل الدخول بنجاح للرقم %s عبر ريندر! البوت جاهز.\n", newClient.Store.ID)
 			}
 		}()
+	})
+	http.HandleFunc("/check", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet {
+			writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "method not allowed"})
+			return
+		}
+		rawPhone := r.URL.Query().Get("phone")
+		var b strings.Builder
+		for _, ch := range rawPhone {
+			if ch >= '0' && ch <= '9' {
+				b.WriteRune(ch)
+			}
+		}
+		cleanDigits := b.String()
+		if cleanDigits == "" {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "missing phone parameter"})
+			return
+		}
+
+		client := getActiveClient()
+		if client == nil || !client.IsConnected() || !client.IsLoggedIn() {
+			writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "whatsapp client not connected"})
+			return
+		}
+
+		waCheckMu.Lock()
+		res, err := client.IsOnWhatsApp([]string{"+" + cleanDigits})
+		waCheckMu.Unlock()
+
+		if err != nil {
+			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+			return
+		}
+		if len(res) == 0 {
+			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "empty response from WhatsApp"})
+			return
+		}
+
+		isIn := res[0].IsIn
+		typ := "Dial"
+		if isIn {
+			typ = "Chat"
+		}
+		writeJSON(w, http.StatusOK, map[string]interface{}{
+			"phone":      "+" + cleanDigits,
+			"registered": isIn,
+			"type":       typ,
+		})
 	})
 	fmt.Printf("[Render Mode] Server listening on port %s\n", port)
 	http.ListenAndServe(":"+port, nil)
@@ -937,5 +1008,6 @@ func startClient(deviceStore *whatsmeowStore.Device) {
 		fmt.Println("Error connecting:", err)
 		return
 	}
+	setActiveClient(client)
 	fmt.Printf("تم تسجيل الدخول بنجاح للرقم %s! البوت جاهز.\n", client.Store.ID)
 }
