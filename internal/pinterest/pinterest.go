@@ -12,6 +12,7 @@ import (
 	"net/url"
 	"os"
 	"regexp"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -30,6 +31,7 @@ type PendingRequest struct {
 	IsVisual    bool
 	Base64Image string
 	Bookmark    string
+	Stage       string
 }
 
 var (
@@ -42,6 +44,10 @@ var (
 	// Store WhatsApp Message ID -> Pinterest Pin ID mapping for reactions
 	MessagePinMap = make(map[string]string)
 	mapMutex      sync.Mutex
+
+	// Track recently sent matching carousel Pin IDs per chat to avoid repeats on .new / .تطقيم
+	MatchingSeenPins = make(map[string][]string)
+	matchingMutex    sync.RWMutex
 )
 
 // SearchState holds the state for continuing a search
@@ -52,12 +58,25 @@ type SearchState struct {
 	IsVisual    bool
 	Base64Image string
 	Bookmark    string
+	PeopleCount int
 }
 
 func SetLastSearch(chatID, query, aspect string, count int, isVisual bool, base64Image string, bookmark string) {
 	searchMutex.Lock()
 	defer searchMutex.Unlock()
 	LastSearches[chatID] = SearchState{Query: query, Aspect: aspect, Count: count, IsVisual: isVisual, Base64Image: base64Image, Bookmark: bookmark}
+}
+
+func SetLastMatchingSearch(chatID, query string, peopleCount int, bookmark string) {
+	searchMutex.Lock()
+	defer searchMutex.Unlock()
+	LastSearches[chatID] = SearchState{
+		Query:       query,
+		Aspect:      "matching",
+		Count:       peopleCount,
+		Bookmark:    bookmark,
+		PeopleCount: peopleCount,
+	}
 }
 
 func GetLastSearch(chatID string) (SearchState, bool) {
@@ -76,7 +95,14 @@ func ClearPending(chatID string) {
 func SetPending(chatID, query string, count int, isVisual bool, base64Image string, bookmark string) {
 	pendingMutex.Lock()
 	defer pendingMutex.Unlock()
-	PendingRequests[chatID] = PendingRequest{Query: query, Count: count, IsVisual: isVisual, Base64Image: base64Image, Bookmark: bookmark}
+	PendingRequests[chatID] = PendingRequest{Query: query, Count: count, IsVisual: isVisual, Base64Image: base64Image, Bookmark: bookmark, Stage: ""}
+}
+
+func SetPendingMatchingCount(chatID string, req PendingRequest) {
+	pendingMutex.Lock()
+	defer pendingMutex.Unlock()
+	req.Stage = "matching_count"
+	PendingRequests[chatID] = req
 }
 
 func GetPending(chatID string) (PendingRequest, bool) {
@@ -84,6 +110,35 @@ func GetPending(chatID string) (PendingRequest, bool) {
 	defer pendingMutex.RUnlock()
 	req, ok := PendingRequests[chatID]
 	return req, ok
+}
+
+func RecordSeenMatchingPin(chatID, pinID string) {
+	if chatID == "" || pinID == "" {
+		return
+	}
+	matchingMutex.Lock()
+	defer matchingMutex.Unlock()
+	seen := MatchingSeenPins[chatID]
+	for _, existing := range seen {
+		if existing == pinID {
+			return
+		}
+	}
+	seen = append(seen, pinID)
+	if len(seen) > 40 {
+		seen = seen[len(seen)-40:]
+	}
+	MatchingSeenPins[chatID] = seen
+}
+
+func GetSeenMatchingPins(chatID string) map[string]bool {
+	matchingMutex.RLock()
+	defer matchingMutex.RUnlock()
+	out := make(map[string]bool)
+	for _, id := range MatchingSeenPins[chatID] {
+		out[id] = true
+	}
+	return out
 }
 
 func SaveMessagePin(msgID string, pinID string) {
@@ -475,142 +530,387 @@ func ForYouPinterest(aspect string) []PinResult {
 	return parsePinterestData(data, aspect)
 }
 
-func SearchPinterestMatchingIcons(query string, count int) []PinResult {
-	// First get search results normally
-	pins, _ := SearchPinterest("matching icons "+query, "all", count, "")
-	if len(pins) == 0 {
+// MatchingCandidate holds the pin ID and distinct slide image URLs extracted from a single multi-image post.
+type MatchingCandidate struct {
+	PinID string
+	URLs  []string
+}
+
+func extractBestImageFromMap(m map[string]interface{}) string {
+	if m == nil {
+		return ""
+	}
+	for _, key := range []string{"originals", "orig", "1200x", "736x", "564x", "474x"} {
+		if imgData, ok := m[key].(map[string]interface{}); ok {
+			if u, ok := imgData["url"].(string); ok && u != "" {
+				lower := strings.ToLower(u)
+				if !strings.HasSuffix(lower, ".mp4") && !strings.HasSuffix(lower, ".m3u8") {
+					return u
+				}
+			}
+		}
+	}
+	return ""
+}
+
+func buildPinimgURLFromSignature(sig string) string {
+	sig = strings.TrimSpace(strings.ToLower(sig))
+	if len(sig) < 6 {
+		return ""
+	}
+	for _, c := range sig {
+		if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')) {
+			return ""
+		}
+	}
+	return fmt.Sprintf("https://i.pinimg.com/736x/%s/%s/%s/%s.jpg", sig[0:2], sig[2:4], sig[4:6], sig)
+}
+
+func imageDedupeKey(rawURL string) string {
+	if parsed, err := url.Parse(rawURL); err == nil && parsed.Path != "" {
+		idx := strings.LastIndex(parsed.Path, "/")
+		if idx >= 0 && idx+1 < len(parsed.Path) {
+			return parsed.Path[idx+1:]
+		}
+	}
+	return rawURL
+}
+
+func appendUniqueSlideURL(urls []string, seen map[string]bool, rawURL string) []string {
+	rawURL = strings.TrimSpace(rawURL)
+	if rawURL == "" {
+		return urls
+	}
+	key := imageDedupeKey(rawURL)
+	if seen[key] || seen[rawURL] {
+		return urls
+	}
+	seen[key] = true
+	seen[rawURL] = true
+	return append(urls, rawURL)
+}
+
+// ExtractCarouselOrStoryImages extracts all distinct slide image URLs from a single Pinterest carousel or story pin.
+func ExtractCarouselOrStoryImages(pin map[string]interface{}) []string {
+	if pin == nil {
+		return nil
+	}
+	if promoted, ok := pin["is_promoted"].(bool); ok && promoted {
 		return nil
 	}
 
-	client := &http.Client{Timeout: 10 * time.Second}
-	var results []PinResult
-	var wg sync.WaitGroup
-	var mu sync.Mutex
+	var urls []string
+	seen := make(map[string]bool)
 
-	max := 10
-	if len(pins) < max {
-		max = len(pins)
+	if cd, ok := pin["carousel_data"].(map[string]interface{}); ok {
+		if slots, ok := cd["carousel_slots"].([]interface{}); ok && len(slots) >= 2 {
+			for _, rawSlot := range slots {
+				slot, ok := rawSlot.(map[string]interface{})
+				if !ok {
+					continue
+				}
+				var u string
+				if images, ok := slot["images"].(map[string]interface{}); ok {
+					u = extractBestImageFromMap(images)
+				}
+				if u == "" {
+					if sig, ok := slot["image_signature"].(string); ok {
+						u = buildPinimgURLFromSignature(sig)
+					}
+				}
+				urls = appendUniqueSlideURL(urls, seen, u)
+			}
+		}
 	}
 
-	for i := 0; i < max; i++ {
-		p := pins[i]
-		if p.ID == "" {
+	if len(urls) >= 2 {
+		return urls
+	}
+
+	// Fallback to multi-page Story / Idea Pins
+	urls = nil
+	seen = make(map[string]bool)
+	if spd, ok := pin["story_pin_data"].(map[string]interface{}); ok {
+		if pages, ok := spd["pages"].([]interface{}); ok && len(pages) >= 2 {
+			for _, rawPage := range pages {
+				page, ok := rawPage.(map[string]interface{})
+				if !ok {
+					continue
+				}
+				var u string
+				if blocks, ok := page["blocks"].([]interface{}); ok {
+					for _, rawBlock := range blocks {
+						block, ok := rawBlock.(map[string]interface{})
+						if !ok {
+							continue
+						}
+						if image, ok := block["image"].(map[string]interface{}); ok {
+							if imgs, ok := image["images"].(map[string]interface{}); ok {
+								u = extractBestImageFromMap(imgs)
+							}
+							if u == "" {
+								u = extractBestImageFromMap(image)
+							}
+							if u == "" {
+								if sig, ok := image["image_signature"].(string); ok {
+									u = buildPinimgURLFromSignature(sig)
+								}
+							}
+							if u != "" {
+								break
+							}
+						}
+					}
+				}
+				if u == "" {
+					if image, ok := page["image"].(map[string]interface{}); ok {
+						if imgs, ok := image["images"].(map[string]interface{}); ok {
+							u = extractBestImageFromMap(imgs)
+						}
+						if u == "" {
+							u = extractBestImageFromMap(image)
+						}
+						if u == "" {
+							if sig, ok := image["image_signature"].(string); ok {
+								u = buildPinimgURLFromSignature(sig)
+							}
+						}
+					}
+				}
+				urls = appendUniqueSlideURL(urls, seen, u)
+			}
+		}
+	}
+
+	if len(urls) < 2 {
+		return nil
+	}
+	return urls
+}
+
+// SelectBestMatchingPin picks the best unseen multi-image pin for peopleCount: exact count first, then smallest larger set trimmed to peopleCount, then largest smaller >=2 set.
+func SelectBestMatchingPin(candidates []MatchingCandidate, peopleCount int, seenPins map[string]bool) (MatchingCandidate, []string) {
+	if peopleCount < 2 {
+		peopleCount = 2
+	}
+
+	pick := func(ignoreSeen bool) (MatchingCandidate, []string) {
+		var bestLarger *MatchingCandidate
+		var bestSmaller *MatchingCandidate
+
+		for i := range candidates {
+			c := &candidates[i]
+			if len(c.URLs) < 2 {
+				continue
+			}
+			if !ignoreSeen && seenPins != nil && c.PinID != "" && seenPins[c.PinID] {
+				continue
+			}
+			if len(c.URLs) == peopleCount {
+				return *c, append([]string(nil), c.URLs...)
+			}
+			if len(c.URLs) > peopleCount {
+				if bestLarger == nil || len(c.URLs) < len(bestLarger.URLs) {
+					bestLarger = c
+				}
+			} else {
+				if bestSmaller == nil || len(c.URLs) > len(bestSmaller.URLs) {
+					bestSmaller = c
+				}
+			}
+		}
+		if bestLarger != nil {
+			return *bestLarger, append([]string(nil), bestLarger.URLs[:peopleCount]...)
+		}
+		if bestSmaller != nil {
+			return *bestSmaller, append([]string(nil), bestSmaller.URLs...)
+		}
+		return MatchingCandidate{}, nil
+	}
+
+	if chosen, urls := pick(false); len(urls) >= 2 {
+		return chosen, urls
+	}
+	return pick(true)
+}
+
+func buildMatchingSearchQueries(query string, peopleCount int) []string {
+	q := strings.TrimSpace(query)
+	if strings.EqualFold(q, "Visual Search") {
+		q = ""
+	}
+	lowerQ := strings.ToLower(q)
+	hasMatchingWord := strings.Contains(lowerQ, "matching") || strings.Contains(q, "تطقيم")
+
+	addPrefix := func(suffix string) string {
+		if q == "" {
+			return strings.TrimSpace(suffix)
+		}
+		return strings.TrimSpace(q + " " + suffix)
+	}
+
+	var queries []string
+	seenQ := make(map[string]bool)
+	pushQ := func(s string) {
+		s = strings.TrimSpace(s)
+		if s == "" || seenQ[s] {
+			return
+		}
+		seenQ[s] = true
+		queries = append(queries, s)
+	}
+
+	if hasMatchingWord {
+		pushQ(q)
+	} else {
+		pushQ(addPrefix("matching profiles"))
+	}
+
+	switch peopleCount {
+	case 2:
+		pushQ(addPrefix("matching icons"))
+		pushQ(addPrefix("couple matching pfp"))
+	case 3:
+		pushQ(addPrefix("trio matching icons"))
+		pushQ(addPrefix("3 matching icons"))
+		pushQ(addPrefix("3 matching pfp"))
+		pushQ(addPrefix("matching icons"))
+	case 4:
+		pushQ(addPrefix("4 matching icons"))
+		pushQ(addPrefix("4 matching pfp"))
+		pushQ(addPrefix("group matching pfp"))
+		pushQ(addPrefix("matching icons"))
+	case 5:
+		pushQ(addPrefix("5 matching icons"))
+		pushQ(addPrefix("5 matching pfp"))
+		pushQ(addPrefix("group matching icons"))
+		pushQ(addPrefix("matching icons"))
+	default:
+		pushQ(addPrefix(strconv.Itoa(peopleCount) + " matching icons"))
+		pushQ(addPrefix(strconv.Itoa(peopleCount) + " matching pfp"))
+		pushQ(addPrefix("group matching icons"))
+		pushQ(addPrefix("matching icons"))
+	}
+	return queries
+}
+
+func fetchMatchingCarouselPage(client *http.Client, searchQuery, bookmark string) ([]MatchingCandidate, string) {
+	searchURL := "https://api.pinterest.com/v3/search/pins/?rs=typed&query=" + url.QueryEscape(searchQuery) +
+		"&page_size=50&add_fields=pin.carousel_data(carousel_slots(images,image_signature)),pin.story_pin_data(pages(blocks,image)),pincarouselslot.images(),pin.carousel_data&pin_image_sizes=1200x,736x,originals,orig"
+	if bookmark != "" {
+		searchURL += "&bookmark=" + url.QueryEscape(bookmark)
+	}
+
+	req, err := http.NewRequest("GET", searchURL, nil)
+	if err != nil {
+		return nil, ""
+	}
+	setPinterestHeaders(req)
+
+	resp, err := client.Do(req)
+	if err != nil {
+		return nil, ""
+	}
+	bodyBytes, _ := ioutil.ReadAll(resp.Body)
+	resp.Body.Close()
+
+	var respJson map[string]interface{}
+	if err := json.Unmarshal(bodyBytes, &respJson); err != nil {
+		return nil, ""
+	}
+
+	nextBookmark, _ := respJson["bookmark"].(string)
+	data := extractDataFromJSON(bodyBytes)
+
+	var candidates []MatchingCandidate
+	for _, rawPin := range data {
+		pin, ok := rawPin.(map[string]interface{})
+		if !ok {
 			continue
 		}
-
-		wg.Add(1)
-		go func(id string) {
-			defer wg.Done()
-			req, _ := http.NewRequest("GET", "https://api.pinterest.com/v3/pins/"+id+"/?fields=carousel_data,story_pin_data,images,image_large_url,image_medium_url", nil)
-			setPinterestHeaders(req)
-
-			resp, err := client.Do(req)
-			if err != nil {
-				return
-			}
-
-			bodyBytes, _ := ioutil.ReadAll(resp.Body)
-			resp.Body.Close()
-
-			var respJson map[string]interface{}
-			json.Unmarshal(bodyBytes, &respJson)
-
-			if data, ok := respJson["data"].(map[string]interface{}); ok {
-				var urls []string
-
-				if cd, ok := data["carousel_data"].(map[string]interface{}); ok {
-					if slots, ok := cd["carousel_slots"].([]interface{}); ok && len(slots) >= 2 {
-						for i := 0; i < 2; i++ {
-							if slot, ok := slots[i].(map[string]interface{}); ok {
-								if images, ok := slot["images"].(map[string]interface{}); ok {
-									for _, key := range []string{"originals", "orig", "736x", "474x"} {
-										if imgData, ok := images[key].(map[string]interface{}); ok {
-											if u, ok := imgData["url"].(string); ok {
-												urls = append(urls, u)
-												break
-											}
-										}
-									}
-								}
-							}
-						}
-					}
-				}
-
-				if len(urls) < 2 {
-					urls = nil // reset if we didn't find 2
-					if spd, ok := data["story_pin_data"].(map[string]interface{}); ok {
-						if pages, ok := spd["pages"].([]interface{}); ok && len(pages) >= 2 {
-							for i := 0; i < 2; i++ {
-								if page, ok := pages[i].(map[string]interface{}); ok {
-									if blocks, ok := page["blocks"].([]interface{}); ok && len(blocks) > 0 {
-										if block, ok := blocks[0].(map[string]interface{}); ok {
-											if image, ok := block["image"].(map[string]interface{}); ok {
-												for _, key := range []string{"originals", "orig", "1200x", "736x", "474x"} {
-													if imgData, ok := image[key].(map[string]interface{}); ok {
-														if u, ok := imgData["url"].(string); ok {
-															urls = append(urls, u)
-															break
-														}
-													}
-												}
-											}
-										}
-									}
-									if len(urls) <= i { // if not found in blocks, try directly on page
-										if image, ok := page["image"].(map[string]interface{}); ok {
-											for _, key := range []string{"originals", "orig", "1200x", "736x", "474x"} {
-												if imgData, ok := image[key].(map[string]interface{}); ok {
-													if u, ok := imgData["url"].(string); ok {
-														urls = append(urls, u)
-														break
-													}
-												}
-											}
-										}
-									}
-								}
-							}
-						}
-					}
-				}
-
-				if len(urls) < 2 {
-					var singleUrl string
-					if images, ok := data["images"].(map[string]interface{}); ok {
-						for _, key := range []string{"originals", "orig", "1200x", "736x", "474x"} {
-							if imgData, ok := images[key].(map[string]interface{}); ok {
-								if u, ok := imgData["url"].(string); ok {
-									singleUrl = u
-									break
-								}
-							}
-						}
-					}
-					if singleUrl == "" {
-						if u, ok := data["image_large_url"].(string); ok {
-							singleUrl = u
-						} else if u, ok := data["image_medium_url"].(string); ok {
-							singleUrl = strings.Replace(u, "474x", "736x", 1)
-						}
-					}
-					if singleUrl != "" {
-						urls = []string{singleUrl, "https://i.imgur.com/RoC2Bv6.png"} // White image fallback
-					}
-				}
-
-				if len(urls) >= 2 {
-					mu.Lock()
-					if len(results) == 0 {
-						results = append(results, PinResult{Title: "Matching Left", URL: urls[0]})
-						results = append(results, PinResult{Title: "Matching Right", URL: urls[1]})
-					}
-					mu.Unlock()
-				}
-			}
-		}(p.ID)
+		urls := ExtractCarouselOrStoryImages(pin)
+		if len(urls) < 2 {
+			continue
+		}
+		pinID, _ := pin["id"].(string)
+		candidates = append(candidates, MatchingCandidate{
+			PinID: pinID,
+			URLs:  urls,
+		})
 	}
-	wg.Wait()
+	return candidates, nextBookmark
+}
+
+// SearchPinterestMatchingIconsByCount searches Pinterest for multi-slide carousel/story pins and returns distinct profile URLs from one post matching peopleCount.
+func SearchPinterestMatchingIconsByCount(query string, peopleCount int, seenPins map[string]bool, startBookmark string) ([]PinResult, string) {
+	if peopleCount < 2 {
+		peopleCount = 2
+	} else if peopleCount > 6 {
+		peopleCount = 6
+	}
+
+	client := &http.Client{Timeout: 12 * time.Second}
+	queries := buildMatchingSearchQueries(query, peopleCount)
+
+	var allCandidates []MatchingCandidate
+	var firstBookmark string
+
+	for qi, sq := range queries {
+		bm := ""
+		if qi == 0 && startBookmark != "" {
+			bm = startBookmark
+		}
+
+		maxPages := 2
+		if qi == 0 && peopleCount >= 3 {
+			maxPages = 1
+		}
+		for page := 0; page < maxPages; page++ {
+			cands, nextBM := fetchMatchingCarouselPage(client, sq, bm)
+			if qi == 0 && firstBookmark == "" && nextBM != "" {
+				firstBookmark = nextBM
+			}
+
+			for _, c := range cands {
+				allCandidates = append(allCandidates, c)
+				if len(c.URLs) == peopleCount && (seenPins == nil || c.PinID == "" || !seenPins[c.PinID]) {
+					results := make([]PinResult, 0, len(c.URLs))
+					for i, u := range c.URLs {
+						results = append(results, PinResult{
+							ID:    c.PinID,
+							Title: fmt.Sprintf("Matching %d/%d", i+1, len(c.URLs)),
+							URL:   u,
+						})
+					}
+					return results, nextBM
+				}
+			}
+
+			if nextBM == "" || nextBM == bm {
+				break
+			}
+			bm = nextBM
+		}
+	}
+
+	chosen, selectedURLs := SelectBestMatchingPin(allCandidates, peopleCount, seenPins)
+	if len(selectedURLs) < 2 {
+		return nil, firstBookmark
+	}
+
+	results := make([]PinResult, 0, len(selectedURLs))
+	for i, u := range selectedURLs {
+		results = append(results, PinResult{
+			ID:    chosen.PinID,
+			Title: fmt.Sprintf("Matching %d/%d", i+1, len(selectedURLs)),
+			URL:   u,
+		})
+	}
+	return results, firstBookmark
+}
+
+func SearchPinterestMatchingIcons(query string, count int) []PinResult {
+	results, _ := SearchPinterestMatchingIconsByCount(query, 2, nil, "")
 	return results
 }
 
@@ -659,6 +959,45 @@ func SearchPinterestLens(base64Image string, aspect string, count int) []PinResu
 	data := extractDataFromJSON(bodyBytes)
 
 	return parsePinterestData(data, aspect)
+}
+
+// ParseMatchingCount parses a user count choice ("2".."6", "/3", or Arabic digits) returning 2..6 or 0 if invalid.
+func ParseMatchingCount(raw string) int {
+	clean := strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(raw), "/"))
+	if clean == "" {
+		return 0
+	}
+	replacer := strings.NewReplacer(
+		"٠", "0", "١", "1", "٢", "2", "٣", "3", "٤", "4", "٥", "5", "٦", "6", "٧", "7", "٨", "8", "٩", "9",
+		"۰", "0", "۱", "1", "۲", "2", "۳", "3", "۴", "4", "۵", "5", "۶", "6", "۷", "7", "۸", "8", "۹", "9",
+	)
+	clean = replacer.Replace(clean)
+	n, err := strconv.Atoi(clean)
+	if err != nil || n < 2 || n > 6 {
+		return 0
+	}
+	return n
+}
+
+// ParseMatchingQueryAndCount splits a command argument like "anime 3" or "3 anime" into (query, count). Defaults to count=2.
+func ParseMatchingQueryAndCount(raw string) (string, int) {
+	fields := strings.Fields(strings.TrimSpace(raw))
+	if len(fields) == 0 {
+		return "", 2
+	}
+	if len(fields) == 1 {
+		if n := ParseMatchingCount(fields[0]); n > 0 {
+			return "", n
+		}
+		return fields[0], 2
+	}
+	if n := ParseMatchingCount(fields[len(fields)-1]); n > 0 {
+		return strings.Join(fields[:len(fields)-1], " "), n
+	}
+	if n := ParseMatchingCount(fields[0]); n > 0 {
+		return strings.Join(fields[1:], " "), n
+	}
+	return strings.Join(fields, " "), 2
 }
 
 func GetMatchingPairs(results []PinResult, targetPairs int) []string {

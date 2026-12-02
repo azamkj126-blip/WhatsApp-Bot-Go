@@ -272,7 +272,7 @@ var twoWordCommands = map[string]bool{
 	".فك ميوت": true, ".تعديل امر": true, ".تعديل رد": true, ".اعرف الرقم": true,
 	".تعديل حقوق": true, ".تعديل حقوقي": true, ".تعديل حزمة": true, ".تعديل ملصق": true,
 	".معلومات هبهبية": true, ".سحب اشراف": true, ".منع امر": true, ".منع منع": true,
-	".فك منع امر": true, ".سماح امر": true, ".فك كومنت": true, ".عمل حزمة": true,
+	".فك منع امر": true, ".سماح امر": true, ".عمل حزمة": true,
 	".صنع حزمة": true, ".انهاء الحزمة": true, ".إلغاء الحزمة": true, ".الغاء الحزمة": true,
 	".ذكرني اتصال": true, ".ذكرني رسالة": true, ".قائمة الاحاديث": true, ".قائمة الأحاديث": true,
 	".اسم pdf": true, ".اسم انمي": true, ".اسم الانمي": true, ".اسم الأنمي": true,
@@ -426,7 +426,7 @@ func Handle(ctx *BotContext) {
 	}
 
 	if store.IsCommandDisabled(cmdName) {
-		if cmdName != ".فك كومنت" { // ensure .فك كومنت itself can't be locked out forever if disabled by mistake
+		if cmdName != ".تفعيل" { // ensure .تفعيل itself can't be locked out forever
 			return
 		}
 	}
@@ -802,10 +802,6 @@ func Handle(ctx *BotContext) {
 		HandleCurrentTime(ctx, address)
 	case ".حماية":
 		protectUser(ctx)
-	case ".كومنت":
-		disableCommand(ctx, parts)
-	case ".فك كومنت":
-		enableCommand(ctx, parts)
 	case ".رياكت":
 		setAutoReact(ctx, parts)
 	case ".استقبال":
@@ -918,7 +914,7 @@ func editAlias(ctx *BotContext) {
 	if trimmed != "" {
 		parts := strings.Fields(trimmed)
 		if len(parts) >= 2 {
-			twcs := []string{".فك ميوت", ".تعديل امر", ".تعديل رد", ".تعديل حقوق", ".تعديل حقوقي", ".تعديل حزمة", ".تعديل ملصق", ".معلومات هبهبية", ".سحب اشراف", ".منع امر", ".منع منع", ".فك منع امر", ".سماح امر", ".اعرف الرقم", ".فك كومنت"}
+			twcs := []string{".فك ميوت", ".تعديل امر", ".تعديل رد", ".تعديل حقوق", ".تعديل حقوقي", ".تعديل حزمة", ".تعديل ملصق", ".معلومات هبهبية", ".سحب اشراف", ".منع امر", ".منع منع", ".فك منع امر", ".سماح امر", ".اعرف الرقم"}
 			isTwoWord := false
 			lowerTrimmed := strings.ToLower(trimmed)
 			for _, twc := range twcs {
@@ -1030,7 +1026,7 @@ func editOutput(ctx *BotContext) {
 	if strings.HasPrefix(newOutput, ".") {
 		var foundExplicitCmd string
 		var remainingText string
-		twcs := []string{".فك ميوت", ".تعديل امر", ".تعديل رد", ".تعديل حقوق", ".تعديل حقوقي", ".تعديل حزمة", ".تعديل ملصق", ".معلومات هبهبية", ".سحب اشراف", ".منع امر", ".منع منع", ".فك منع امر", ".سماح امر", ".اعرف الرقم", ".فك كومنت"}
+		twcs := []string{".فك ميوت", ".تعديل امر", ".تعديل رد", ".تعديل حقوق", ".تعديل حقوقي", ".تعديل حزمة", ".تعديل ملصق", ".معلومات هبهبية", ".سحب اشراف", ".منع امر", ".منع منع", ".فك منع امر", ".سماح امر", ".اعرف الرقم"}
 		lowerNew := strings.ToLower(newOutput)
 		for _, twc := range twcs {
 			if strings.HasPrefix(lowerNew, twc+" ") || strings.HasPrefix(lowerNew, twc+"\n") {
@@ -1713,7 +1709,6 @@ func showCommands(ctx *BotContext) {
 ║ ◈ .حذف [عدد] / .delete ┊ حذف الرسائل.
 ║ ◈ .قفل / .فتح ┊ قفل وفتح القروب.
 ║ ◈ .لينك / .ريسيت لينك ┊ رابط القروب وتجديده.
-║ ◈ .كومنت / .فك كومنت ┊ تقييد الرسائل.
 ║ ◈ .استقبال [نص] ┊ رسالة الترحيب.
 ║ ◈ .رياكت [إيموجي] ┊ تفاعل تلقائي على عضو.
 ║ ◈ .تفعيل / .منع / .سماح ┊ الصلاحيات.
@@ -1729,7 +1724,7 @@ func showCommands(ctx *BotContext) {
 ║ ◈ .عزل ┊ عزل الموسيقى عن الصوت.
 ║ ◈ .كاريوكي / .اكابيلا ┊ فصل صوت المغني أو اللحن.
 ║ ◈ .بينتريست / .بحث [كلمة] ┊ بحث صور بينتريست.
-║ ◈ .فوريو / .تطقيم / .random / /5 ┊ صور وGIF.
+║ ◈ .فوريو / .تطقيم [2-6] / .random / /5 ┊ صور وGIF.
 ║
 ╠═══『 𖤐 03 | الأنمي والمانجا والروايات 』
 ║ ◈ .انمي [اسم] ┊ البحث والمشاهدة.
@@ -2651,17 +2646,34 @@ func setGroupPic(ctx *BotContext) {
 func refreshPinterest(ctx *BotContext) {
 	if last, ok := pinterest.GetLastSearch(ctx.ChatID.String()); ok {
 		go func() {
+			chatID := ctx.ChatID.String()
 			var results []pinterest.PinResult
+			expectedCount := last.Count
+
 			if last.Aspect == "foryou" {
 				results = pinterest.ForYouPinterest("all")
 			} else if last.Aspect == "matching" {
-				results = pinterest.SearchPinterestMatchingIcons(last.Query, last.Count)
+				peopleCount := last.PeopleCount
+				if peopleCount < 2 || peopleCount > 6 {
+					peopleCount = last.Count
+				}
+				if peopleCount < 2 || peopleCount > 6 {
+					peopleCount = 2
+				}
+				expectedCount = peopleCount
+				seenPins := pinterest.GetSeenMatchingPins(chatID)
+				var newBm string
+				results, newBm = pinterest.SearchPinterestMatchingIconsByCount(last.Query, peopleCount, seenPins, last.Bookmark)
+				if len(results) > 0 && results[0].ID != "" {
+					pinterest.RecordSeenMatchingPin(chatID, results[0].ID)
+				}
+				pinterest.SetLastMatchingSearch(chatID, last.Query, peopleCount, newBm)
 			} else if last.IsVisual && last.Base64Image != "" {
 				results = pinterest.SearchPinterestLens(last.Base64Image, last.Aspect, last.Count)
 			} else {
 				var newBm string
 				results, newBm = pinterest.SearchPinterest(last.Query, last.Aspect, last.Count, last.Bookmark)
-				pinterest.SetLastSearch(ctx.ChatID.String(), last.Query, last.Aspect, last.Count, last.IsVisual, last.Base64Image, newBm)
+				pinterest.SetLastSearch(chatID, last.Query, last.Aspect, last.Count, last.IsVisual, last.Base64Image, newBm)
 			}
 
 			if len(results) > 0 && last.Aspect != "matching" {
@@ -2672,16 +2684,21 @@ func refreshPinterest(ctx *BotContext) {
 
 			var pinsToSend []pinterest.PinResult
 			for i, res := range results {
-				if i >= last.Count {
+				if i >= expectedCount {
 					break
 				}
 				pinsToSend = append(pinsToSend, res)
 			}
 
+			minBytes := 5000
+			if last.Aspect == "matching" {
+				minBytes = 100
+			}
+
 			count := 0
 			for _, res := range pinsToSend {
 				data, err := pinterest.DownloadImage(res.URL)
-				if err == nil && len(data) > 5000 {
+				if err == nil && len(data) > minBytes {
 					resp, err := ctx.Client.Upload(context.Background(), data, whatsmeow.MediaImage)
 					if err == nil {
 						imgMsg := &waProto.ImageMessage{
@@ -2787,19 +2804,26 @@ func pinterestForYou(ctx *BotContext) {
 }
 
 func pinterestMatchingIcons(ctx *BotContext) {
-	query := strings.TrimSpace(strings.Replace(ctx.Text, ".تطقيم", "", 1))
-	count := 20
-	go func() {
-		results := pinterest.SearchPinterestMatchingIcons(query, count)
-		pairs := pinterest.GetMatchingPairs(results, 1)
+	rawArgs := strings.TrimSpace(strings.Replace(ctx.Text, ".تطقيم", "", 1))
+	query, peopleCount := pinterest.ParseMatchingQueryAndCount(rawArgs)
+	chatID := ctx.ChatID.String()
 
-		if len(pairs) >= 2 {
-			count := 0
-			for _, imgUrl := range pairs {
-				if count >= 2 {
+	go func() {
+		seenPins := pinterest.GetSeenMatchingPins(chatID)
+		results, newBm := pinterest.SearchPinterestMatchingIconsByCount(query, peopleCount, seenPins, "")
+
+		if len(results) >= 2 {
+			if results[0].ID != "" {
+				pinterest.RecordSeenMatchingPin(chatID, results[0].ID)
+			}
+			pinterest.SetLastMatchingSearch(chatID, query, peopleCount, newBm)
+
+			sentCount := 0
+			for i, res := range results {
+				if i >= peopleCount {
 					break
 				}
-				data, err := pinterest.DownloadImage(imgUrl)
+				data, err := pinterest.DownloadImage(res.URL)
 				if err == nil && len(data) > 100 {
 					resp, err := ctx.Client.Upload(context.Background(), data, whatsmeow.MediaImage)
 					if err == nil {
@@ -2814,19 +2838,23 @@ func pinterestMatchingIcons(ctx *BotContext) {
 						}
 						sendResp, err := sendAndCacheImage(ctx, ctx.ChatID, imgMsg)
 						if err == nil {
-							// We can't save PinID for matching icons pairs trivially since they are just strings, so skip it.
-							// The reaction will fallback to visual search lens.
-							_ = sendResp
+							if res.ID != "" {
+								pinterest.SaveMessagePin(sendResp.ID, res.ID)
+							}
+							sentCount++
 						}
-						count++
 					}
 				}
 			}
-			if count < 2 {
+			if sentCount == 0 {
+				sendMessage(ctx, "فشل تحميل صور التطقيم!")
+			} else if sentCount < len(results) && sentCount < peopleCount {
 				sendMessage(ctx, "لقيت التطقيم بس فشل تحميل إحدى الصور!")
+			} else if sentCount < peopleCount {
+				sendMessage(ctx, fmt.Sprintf("لقيت منشور تطقيم فيه %d صور مختلفة وأرسلتها لك.", sentCount))
 			}
 		} else {
-			sendMessage(ctx, "للأسف ما لقيت تطقيمات مناسبة!")
+			sendMessage(ctx, "للأسف ما لقيت منشور تطقيم يحتوي على صور متعددة!")
 		}
 	}()
 }
@@ -2835,30 +2863,17 @@ func HandleReaction(client *whatsmeow.Client, v *events.Message, imgData []byte)
 	// Feature disabled by user request
 }
 
-func disableCommand(ctx *BotContext, parts []string) {
+func enableCommand(ctx *BotContext, parts []string) {
 	if len(parts) < 2 {
-		sendMessage(ctx, "الصيغة: .كومنت <الأمر>\nمثال: .كومنت .ميوت")
+		sendMessage(ctx, "الصيغة: .تفعيل <الأمر>\nمثال: .تفعيل .ميوت")
 		return
 	}
 	cmd := strings.ToLower(parts[1])
 	if !strings.HasPrefix(cmd, ".") {
 		cmd = "." + cmd
 	}
-	store.SetCommandDisabled(cmd, true, ".")
-	sendMessage(ctx, fmt.Sprintf("تم إيقاف الأمر %s بنجاح!", cmd))
-}
-
-func enableCommand(ctx *BotContext, parts []string) {
-	if len(parts) < 3 {
-		sendMessage(ctx, "الصيغة: .فك كومنت <الأمر>\nمثال: .فك كومنت .ميوت")
-		return
-	}
-	cmd := strings.ToLower(parts[2])
-	if !strings.HasPrefix(cmd, ".") {
-		cmd = "." + cmd
-	}
 	store.SetCommandDisabled(cmd, false, ".")
-	sendMessage(ctx, fmt.Sprintf("تم تفعيل الأمر %s بنجاح! ", cmd))
+	sendMessage(ctx, fmt.Sprintf("تم تفعيل الأمر %s بنجاح!", cmd))
 }
 
 func setAutoReact(ctx *BotContext, parts []string) {

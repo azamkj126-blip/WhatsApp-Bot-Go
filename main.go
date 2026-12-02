@@ -473,51 +473,99 @@ func eventHandler(client *whatsmeow.Client, evt interface{}) {
 		}
 
 		if req, ok := pinterest.GetPending(v.Info.Chat.String()); ok {
-			choice := text
-			if strings.HasPrefix(choice, "/") {
-				choice = strings.TrimPrefix(choice, "/")
-				suffix := ""
-				aspect := "all"
-				overrideCount := req.Count
-				currentBookmark := req.Bookmark
+			choice := strings.TrimSpace(text)
+			suffix := ""
+			aspect := "all"
+			overrideCount := req.Count
+			currentBookmark := req.Bookmark
+			readyToSearch := false
 
-				switch choice {
+			if req.Stage == "matching_count" {
+				if n := pinterest.ParseMatchingCount(choice); n >= 2 && n <= 6 {
+					aspect = "matching"
+					overrideCount = n
+					readyToSearch = true
+				} else if strings.HasPrefix(choice, "/") {
+					client.SendMessage(context.Background(), v.Info.Chat, &waProto.Message{
+						ExtendedTextMessage: &waProto.ExtendedTextMessage{
+							Text: proto.String("اختر عدد الأشخاص للتطقيم من 2 إلى 6 فقط (مثال: 3 أو /3)"),
+							ContextInfo: &waProto.ContextInfo{
+								StanzaID:      proto.String(v.Info.ID),
+								Participant:   proto.String(v.Info.Sender.String()),
+								QuotedMessage: v.Message,
+							},
+						},
+					})
+					return
+				} else {
+					goto CommandHandling
+				}
+			} else if strings.HasPrefix(choice, "/") {
+				subChoice := strings.TrimSpace(strings.TrimPrefix(choice, "/"))
+				switch subChoice {
 				case "1":
 					suffix = " icons"
 					aspect = "icon"
+					readyToSearch = true
 				case "2":
 					suffix = " banner"
 					aspect = "banner"
+					readyToSearch = true
 				case "3":
 					suffix = " wallpaper"
 					aspect = "wallpaper"
+					readyToSearch = true
 				case "4":
-					suffix = " matching icons"
-					aspect = "matching"
+					pinterest.SetPendingMatchingCount(v.Info.Chat.String(), req)
+					prompt := "تبي التطقيم لكم شخص؟ (من 2 إلى 6)\n\nأرسل الرقم (مثال: 3 أو /3)"
+					if req.Query != "" && !strings.EqualFold(req.Query, "Visual Search") {
+						prompt = fmt.Sprintf("تبي التطقيم لـ \"%s\" لكم شخص؟ (من 2 إلى 6)\n\nأرسل الرقم (مثال: 3 أو /3)", req.Query)
+					}
+					client.SendMessage(context.Background(), v.Info.Chat, &waProto.Message{
+						ExtendedTextMessage: &waProto.ExtendedTextMessage{
+							Text: proto.String(prompt),
+							ContextInfo: &waProto.ContextInfo{
+								StanzaID:      proto.String(v.Info.ID),
+								Participant:   proto.String(v.Info.Sender.String()),
+								QuotedMessage: v.Message,
+							},
+						},
+					})
+					return
 				case "5":
 					suffix = " gif"
 					aspect = "gif"
+					readyToSearch = true
 				case "6":
 					suffix = " video"
 					aspect = "video"
-
+					readyToSearch = true
 				default:
-					if choice == ".new" || choice == ".refresh" {
+					if subChoice == ".new" || subChoice == ".refresh" {
 						if last, ok := pinterest.GetLastSearch(v.Info.Chat.String()); ok {
-							req = pinterest.PendingRequest{Query: last.Query, Count: last.Count, Bookmark: last.Bookmark}
+							req = pinterest.PendingRequest{Query: last.Query, Count: last.Count, IsVisual: last.IsVisual, Base64Image: last.Base64Image, Bookmark: last.Bookmark}
 							suffix = ""
 							aspect = last.Aspect
 							overrideCount = last.Count
+							if aspect == "matching" && last.PeopleCount >= 2 && last.PeopleCount <= 6 {
+								overrideCount = last.PeopleCount
+							}
 							currentBookmark = last.Bookmark
-							goto RunSearch
+							readyToSearch = true
 						}
 					}
-					// Not a valid choice, let commands handle it
-					goto CommandHandling
+					if !readyToSearch {
+						goto CommandHandling
+					}
 				}
+			} else {
+				goto CommandHandling
+			}
 
-			RunSearch:
+			if readyToSearch {
 				pinterest.ClearPending(v.Info.Chat.String())
+				chatID := v.Info.Chat.String()
+				requestedPeopleCount := overrideCount
 
 				go func() {
 					var results []pinterest.PinResult
@@ -526,8 +574,14 @@ func eventHandler(client *whatsmeow.Client, evt interface{}) {
 					if aspect == "foryou" {
 						results = pinterest.ForYouPinterest("all")
 					} else if aspect == "matching" {
-						results = pinterest.SearchPinterestMatchingIcons(req.Query, 20)
-						overrideCount = 2 // Match pairs always return 2
+						if requestedPeopleCount < 2 || requestedPeopleCount > 6 {
+							requestedPeopleCount = 2
+						}
+						seenPins := pinterest.GetSeenMatchingPins(chatID)
+						results, newBookmark = pinterest.SearchPinterestMatchingIconsByCount(req.Query, requestedPeopleCount, seenPins, currentBookmark)
+						if len(results) > 0 && results[0].ID != "" {
+							pinterest.RecordSeenMatchingPin(chatID, results[0].ID)
+						}
 					} else if req.IsVisual && req.Base64Image != "" {
 						results = pinterest.SearchPinterestLens(req.Base64Image, aspect, overrideCount)
 					} else if aspect == "gif" {
@@ -538,7 +592,11 @@ func eventHandler(client *whatsmeow.Client, evt interface{}) {
 						results, newBookmark = pinterest.SearchPinterest(req.Query+suffix, aspect, overrideCount, currentBookmark)
 					}
 
-					pinterest.SetLastSearch(v.Info.Chat.String(), req.Query, aspect, overrideCount, req.IsVisual, req.Base64Image, newBookmark)
+					if aspect == "matching" {
+						pinterest.SetLastMatchingSearch(chatID, req.Query, requestedPeopleCount, newBookmark)
+					} else {
+						pinterest.SetLastSearch(chatID, req.Query, aspect, overrideCount, req.IsVisual, req.Base64Image, newBookmark)
+					}
 
 					if len(results) > 0 && aspect != "matching" {
 						rand.Shuffle(len(results), func(i, j int) {
@@ -546,16 +604,17 @@ func eventHandler(client *whatsmeow.Client, evt interface{}) {
 						})
 					}
 
-					var urlsToSend []string
+					var selectedResults []pinterest.PinResult
 					for i, res := range results {
 						if i >= overrideCount {
 							break
 						}
-						urlsToSend = append(urlsToSend, res.URL)
+						selectedResults = append(selectedResults, res)
 					}
 
 					count := 0
-					for _, u := range urlsToSend {
+					for _, res := range selectedResults {
+						u := res.URL
 						data, err := pinterest.DownloadImage(u)
 						if err == nil && len(data) > 100 {
 							isVid := strings.HasSuffix(strings.ToLower(u), ".mp4") || strings.HasSuffix(strings.ToLower(u), ".m3u8")
@@ -647,15 +706,23 @@ func eventHandler(client *whatsmeow.Client, evt interface{}) {
 									msg.ImageMessage = imgMsg
 								}
 
-								client.SendMessage(context.Background(), v.Info.Chat, msg)
-								count++
+								if sendResp, sendErr := client.SendMessage(context.Background(), v.Info.Chat, msg); sendErr == nil {
+									if res.ID != "" {
+										pinterest.SaveMessagePin(sendResp.ID, res.ID)
+									}
+									count++
+								}
 							}
 						}
 					}
 					if count == 0 {
+						notFoundMsg := "للأسف ما لقيت شيء!"
+						if aspect == "matching" {
+							notFoundMsg = "للأسف ما لقيت منشور تطقيم يحتوي على صور متعددة لهذا البحث!"
+						}
 						client.SendMessage(context.Background(), v.Info.Chat, &waProto.Message{
 							ExtendedTextMessage: &waProto.ExtendedTextMessage{
-								Text: proto.String("للأسف ما لقيت شيء!"),
+								Text: proto.String(notFoundMsg),
 								ContextInfo: &waProto.ContextInfo{
 									StanzaID:      proto.String(v.Info.ID),
 									Participant:   proto.String(v.Info.Sender.String()),
@@ -664,9 +731,13 @@ func eventHandler(client *whatsmeow.Client, evt interface{}) {
 							},
 						})
 					} else if count < overrideCount {
+						lessMsg := "للأسف لقيت صور أقل من المطلوب، راح ارسلها لك."
+						if aspect == "matching" {
+							lessMsg = fmt.Sprintf("لقيت منشور تطقيم فيه %d صور مختلفة لهذا البحث.", count)
+						}
 						client.SendMessage(context.Background(), v.Info.Chat, &waProto.Message{
 							ExtendedTextMessage: &waProto.ExtendedTextMessage{
-								Text: proto.String("للأسف لقيت صور أقل من المطلوب، راح ارسلها لك."),
+								Text: proto.String(lessMsg),
 								ContextInfo: &waProto.ContextInfo{
 									StanzaID:      proto.String(v.Info.ID),
 									Participant:   proto.String(v.Info.Sender.String()),

@@ -3,11 +3,13 @@ package commands
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"io"
 	"mime/multipart"
 	"net/http"
+	"net/url"
 	"os"
 	"os/exec"
 	"strings"
@@ -22,25 +24,42 @@ var (
 	transcribeHTTP = &http.Client{Timeout: 35 * time.Second}
 )
 
-func resolveSTTConfig() (provider, apiKey string) {
-	if k := strings.TrimSpace(os.Getenv("GROQ_API_KEY")); k != "" {
-		return "groq", k
-	}
-	if b, err := os.ReadFile("groq_key.txt"); err == nil {
-		if k := strings.TrimSpace(string(b)); k != "" {
-			return "groq", k
-		}
-	}
-	if strings.TrimSpace(GroqAPIKey) != "" {
-		return "groq", strings.TrimSpace(GroqAPIKey)
-	}
-	if k := strings.TrimSpace(os.Getenv("OPENAI_API_KEY")); k != "" {
-		return "openai", k
+type sttCandidate struct {
+	provider string
+	apiKey   string
+}
+
+func resolveSTTCandidates() []sttCandidate {
+	var out []sttCandidate
+	if k := strings.TrimSpace(os.Getenv("GEMINI_API_KEY")); k != "" {
+		out = append(out, sttCandidate{provider: "gemini", apiKey: k})
+	} else if k := strings.TrimSpace(os.Getenv("GOOGLE_API_KEY")); k != "" {
+		out = append(out, sttCandidate{provider: "gemini", apiKey: k})
 	}
 	if k := strings.TrimSpace(os.Getenv("DEEPGRAM_API_KEY")); k != "" {
-		return "deepgram", k
+		out = append(out, sttCandidate{provider: "deepgram", apiKey: k})
 	}
-	return "", ""
+	if k := strings.TrimSpace(os.Getenv("GROQ_API_KEY")); k != "" {
+		out = append(out, sttCandidate{provider: "groq", apiKey: k})
+	} else if b, err := os.ReadFile("groq_key.txt"); err == nil {
+		if k := strings.TrimSpace(string(b)); k != "" {
+			out = append(out, sttCandidate{provider: "groq", apiKey: k})
+		}
+	} else if strings.TrimSpace(GroqAPIKey) != "" {
+		out = append(out, sttCandidate{provider: "groq", apiKey: strings.TrimSpace(GroqAPIKey)})
+	}
+	if k := strings.TrimSpace(os.Getenv("OPENAI_API_KEY")); k != "" {
+		out = append(out, sttCandidate{provider: "openai", apiKey: k})
+	}
+	return out
+}
+
+func resolveSTTConfig() (provider, apiKey string) {
+	cands := resolveSTTCandidates()
+	if len(cands) == 0 {
+		return "", ""
+	}
+	return cands[0].provider, cands[0].apiKey
 }
 
 func convertToTranscribeMP3(raw []byte) ([]byte, string) {
@@ -175,6 +194,97 @@ func transcribeWithDeepgram(apiKey string, audioData []byte, targetLang string) 
 	return "", 200, "", nil
 }
 
+func transcribeWithGemini(apiKey string, audioData []byte, filename, targetLang string) (string, int, string, error) {
+	mimeType := "audio/mp3"
+	if strings.HasSuffix(strings.ToLower(filename), ".ogg") {
+		mimeType = "audio/ogg"
+	}
+
+	prompt := "Transcribe this audio accurately in its original spoken language. Return only the transcription text without any commentary or introduction."
+	if targetLang == "ar" {
+		prompt = "أفرغ هذا المقطع الصوتي إلى نص عربي دقيق وواضح. أعد النص المفرغ فقط بدون أي مقدمات أو تعليقات."
+	} else if targetLang != "" {
+		prompt = fmt.Sprintf("Transcribe this audio accurately (expected language: %s). Return only the transcription text with no commentary.", targetLang)
+	}
+
+	payload := map[string]interface{}{
+		"contents": []map[string]interface{}{
+			{
+				"parts": []map[string]interface{}{
+					{"text": prompt},
+					{
+						"inline_data": map[string]string{
+							"mime_type": mimeType,
+							"data":      base64.StdEncoding.EncodeToString(audioData),
+						},
+					},
+				},
+			},
+		},
+	}
+	bodyBytes, err := json.Marshal(payload)
+	if err != nil {
+		return "", 0, "", err
+	}
+
+	var lastStatus int
+	var lastErrBody string
+	var lastErr error
+	for _, model := range []string{"gemini-2.5-flash", "gemini-2.0-flash"} {
+		apiURL := fmt.Sprintf("https://generativelanguage.googleapis.com/v1beta/models/%s:generateContent?key=%s", model, url.QueryEscape(apiKey))
+		req, err := http.NewRequest("POST", apiURL, bytes.NewReader(bodyBytes))
+		if err != nil {
+			lastErr = err
+			continue
+		}
+		req.Header.Set("Content-Type", "application/json")
+
+		resp, err := transcribeHTTP.Do(req)
+		if err != nil {
+			lastErr = err
+			continue
+		}
+		raw, _ := io.ReadAll(resp.Body)
+		resp.Body.Close()
+
+		if resp.StatusCode != 200 {
+			lastStatus = resp.StatusCode
+			lastErrBody = string(raw)
+			lastErr = fmt.Errorf("status %d", resp.StatusCode)
+			if resp.StatusCode == 400 || resp.StatusCode == 404 {
+				continue
+			}
+			return "", resp.StatusCode, string(raw), lastErr
+		}
+
+		var gr struct {
+			Candidates []struct {
+				Content struct {
+					Parts []struct {
+						Text string `json:"text"`
+					} `json:"parts"`
+				} `json:"content"`
+			} `json:"candidates"`
+		}
+		if err := json.Unmarshal(raw, &gr); err != nil {
+			return "", resp.StatusCode, string(raw), err
+		}
+		var sb strings.Builder
+		if len(gr.Candidates) > 0 {
+			for _, p := range gr.Candidates[0].Content.Parts {
+				if strings.TrimSpace(p.Text) != "" {
+					if sb.Len() > 0 {
+						sb.WriteString("\n")
+					}
+					sb.WriteString(strings.TrimSpace(p.Text))
+				}
+			}
+		}
+		return strings.TrimSpace(sb.String()), 200, "", nil
+	}
+	return "", lastStatus, lastErrBody, lastErr
+}
+
 func transcribeAudio(ctx *BotContext, targetLang string) {
 	rawMedia, ok := extractQuotedAudioOrVideo(ctx)
 	if !ok {
@@ -182,9 +292,9 @@ func transcribeAudio(ctx *BotContext, targetLang string) {
 		return
 	}
 
-	provider, apiKey := resolveSTTConfig()
-	if provider == "" || apiKey == "" {
-		sendMessage(ctx, "ميزة `.نص` تحتاج مفتاح `GROQ_API_KEY` (أو `DEEPGRAM_API_KEY` / `OPENAI_API_KEY`) في متغيرات السيرفر (Environment Variables) لأن المفتاح القديم انتهت صلاحيته.")
+	cands := resolveSTTCandidates()
+	if len(cands) == 0 {
+		sendMessage(ctx, "ميزة `.نص` تحتاج إضافة مفتاح `GEMINI_API_KEY` (مجاني من Google AI Studio) أو `DEEPGRAM_API_KEY` / `GROQ_API_KEY` في متغيرات Render (Environment Variables).")
 		return
 	}
 
@@ -196,21 +306,28 @@ func transcribeAudio(ctx *BotContext, targetLang string) {
 		var errBody string
 		var err error
 
-		switch provider {
-		case "groq":
-			finalText, statusCode, errBody, err = transcribeWithWhisperEndpoint("https://api.groq.com/openai/v1/audio/transcriptions", apiKey, "whisper-large-v3-turbo", audioData, filename, targetLang)
-			if err != nil && statusCode == 400 {
-				finalText, statusCode, errBody, err = transcribeWithWhisperEndpoint("https://api.groq.com/openai/v1/audio/transcriptions", apiKey, "whisper-large-v3", audioData, filename, targetLang)
+		for _, c := range cands {
+			switch c.provider {
+			case "gemini":
+				finalText, statusCode, errBody, err = transcribeWithGemini(c.apiKey, audioData, filename, targetLang)
+			case "deepgram":
+				finalText, statusCode, errBody, err = transcribeWithDeepgram(c.apiKey, audioData, targetLang)
+			case "groq":
+				finalText, statusCode, errBody, err = transcribeWithWhisperEndpoint("https://api.groq.com/openai/v1/audio/transcriptions", c.apiKey, "whisper-large-v3-turbo", audioData, filename, targetLang)
+				if err != nil && statusCode == 400 {
+					finalText, statusCode, errBody, err = transcribeWithWhisperEndpoint("https://api.groq.com/openai/v1/audio/transcriptions", c.apiKey, "whisper-large-v3", audioData, filename, targetLang)
+				}
+			case "openai":
+				finalText, statusCode, errBody, err = transcribeWithWhisperEndpoint("https://api.openai.com/v1/audio/transcriptions", c.apiKey, "whisper-1", audioData, filename, targetLang)
 			}
-		case "openai":
-			finalText, statusCode, errBody, err = transcribeWithWhisperEndpoint("https://api.openai.com/v1/audio/transcriptions", apiKey, "whisper-1", audioData, filename, targetLang)
-		case "deepgram":
-			finalText, statusCode, errBody, err = transcribeWithDeepgram(apiKey, audioData, targetLang)
+			if err == nil && strings.TrimSpace(finalText) != "" {
+				break
+			}
 		}
 
 		if err != nil {
 			if statusCode == 401 || statusCode == 403 {
-				sendMessage(ctx, "مفتاح التفريغ الصوتي (`GROQ_API_KEY`) منتهي أو مرفوض من السيرفر. حدث `GROQ_API_KEY` في إعدادات Render.")
+				sendMessage(ctx, "مفتاح التفريغ الصوتي مرفوض أو محجوب من المزود. أضف `GEMINI_API_KEY` (من Google AI Studio) في إعدادات Render.")
 				return
 			}
 			if len(errBody) > 180 {
