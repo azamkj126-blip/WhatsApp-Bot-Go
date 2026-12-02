@@ -1667,10 +1667,9 @@ func baymax(ctx *BotContext) {
 		name := store.GetBaymaxName(getLID(ctx, ctx.Sender))
 		if name != "" {
 			sendMessage(ctx, name)
-		} else if ctx.Sender.User == "966508364121" || ctx.Event.Info.IsFromMe {
-			sendMessage(ctx, "هاي هبهب")
 		} else {
-			sendMessage(ctx, "هاي عزام سينباي")
+			sendMessage(ctx, "سجل اسمك الأول باستخدام: .اسمي [اسمك] وبعدها تعال!")
+			return
 		}
 	}
 
