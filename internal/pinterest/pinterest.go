@@ -67,13 +67,16 @@ func SetLastSearch(chatID, query, aspect string, count int, isVisual bool, base6
 	LastSearches[chatID] = SearchState{Query: query, Aspect: aspect, Count: count, IsVisual: isVisual, Base64Image: base64Image, Bookmark: bookmark}
 }
 
-func SetLastMatchingSearch(chatID, query string, peopleCount int, bookmark string) {
+func SetLastMatchingSearch(chatID, query string, peopleCount int, setCount int, bookmark string) {
+	if setCount < 1 {
+		setCount = 1
+	}
 	searchMutex.Lock()
 	defer searchMutex.Unlock()
 	LastSearches[chatID] = SearchState{
 		Query:       query,
 		Aspect:      "matching",
-		Count:       peopleCount,
+		Count:       setCount,
 		Bookmark:    bookmark,
 		PeopleCount: peopleCount,
 	}
@@ -688,50 +691,107 @@ func ExtractCarouselOrStoryImages(pin map[string]interface{}) []string {
 	return urls
 }
 
-// SelectBestMatchingPin picks the best unseen multi-image pin for peopleCount: exact count first, then smallest larger set trimmed to peopleCount, then largest smaller >=2 set.
-func SelectBestMatchingPin(candidates []MatchingCandidate, peopleCount int, seenPins map[string]bool) (MatchingCandidate, []string) {
+// SelectMatchingSets picks up to setCount distinct multi-image pins for peopleCount, prioritizing exact matches, then larger sets sliced to peopleCount, then largest smaller >=2 sets.
+func SelectMatchingSets(candidates []MatchingCandidate, peopleCount int, setCount int, seenPins map[string]bool) []MatchingCandidate {
 	if peopleCount < 2 {
 		peopleCount = 2
+	} else if peopleCount > 5 {
+		peopleCount = 5
+	}
+	if setCount < 1 {
+		setCount = 1
+	} else if setCount > 10 {
+		setCount = 10
 	}
 
-	pick := func(ignoreSeen bool) (MatchingCandidate, []string) {
-		var bestLarger *MatchingCandidate
-		var bestSmaller *MatchingCandidate
+	pick := func(ignoreSeen bool) []MatchingCandidate {
+		var exact []MatchingCandidate
+		var larger []MatchingCandidate
+		var smaller []MatchingCandidate
+		usedIDs := make(map[string]bool)
 
-		for i := range candidates {
-			c := &candidates[i]
+		for _, c := range candidates {
 			if len(c.URLs) < 2 {
 				continue
 			}
-			if !ignoreSeen && seenPins != nil && c.PinID != "" && seenPins[c.PinID] {
-				continue
+			if c.PinID != "" {
+				if usedIDs[c.PinID] {
+					continue
+				}
+				if !ignoreSeen && seenPins != nil && seenPins[c.PinID] {
+					continue
+				}
+				usedIDs[c.PinID] = true
 			}
 			if len(c.URLs) == peopleCount {
-				return *c, append([]string(nil), c.URLs...)
-			}
-			if len(c.URLs) > peopleCount {
-				if bestLarger == nil || len(c.URLs) < len(bestLarger.URLs) {
-					bestLarger = c
-				}
+				exact = append(exact, MatchingCandidate{
+					PinID: c.PinID,
+					URLs:  append([]string(nil), c.URLs...),
+				})
+			} else if len(c.URLs) > peopleCount {
+				larger = append(larger, MatchingCandidate{
+					PinID: c.PinID,
+					URLs:  append([]string(nil), c.URLs...),
+				})
 			} else {
-				if bestSmaller == nil || len(c.URLs) > len(bestSmaller.URLs) {
-					bestSmaller = c
-				}
+				smaller = append(smaller, MatchingCandidate{
+					PinID: c.PinID,
+					URLs:  append([]string(nil), c.URLs...),
+				})
 			}
 		}
-		if bestLarger != nil {
-			return *bestLarger, append([]string(nil), bestLarger.URLs[:peopleCount]...)
+
+		// Sort larger by closest count above peopleCount (smallest excess first)
+		for i := 1; i < len(larger); i++ {
+			for j := i; j > 0 && len(larger[j].URLs) < len(larger[j-1].URLs); j-- {
+				larger[j], larger[j-1] = larger[j-1], larger[j]
+			}
 		}
-		if bestSmaller != nil {
-			return *bestSmaller, append([]string(nil), bestSmaller.URLs...)
+		// Sort smaller by largest available slide count first
+		for i := 1; i < len(smaller); i++ {
+			for j := i; j > 0 && len(smaller[j].URLs) > len(smaller[j-1].URLs); j-- {
+				smaller[j], smaller[j-1] = smaller[j-1], smaller[j]
+			}
 		}
-		return MatchingCandidate{}, nil
+
+		var out []MatchingCandidate
+		for _, c := range exact {
+			out = append(out, c)
+			if len(out) >= setCount {
+				return out
+			}
+		}
+		for _, c := range larger {
+			out = append(out, MatchingCandidate{
+				PinID: c.PinID,
+				URLs:  append([]string(nil), c.URLs[:peopleCount]...),
+			})
+			if len(out) >= setCount {
+				return out
+			}
+		}
+		for _, c := range smaller {
+			out = append(out, c)
+			if len(out) >= setCount {
+				return out
+			}
+		}
+		return out
 	}
 
-	if chosen, urls := pick(false); len(urls) >= 2 {
-		return chosen, urls
+	if res := pick(false); len(res) > 0 {
+		return res
 	}
 	return pick(true)
+}
+
+// SelectBestMatchingPin picks the best unseen multi-image pin for peopleCount: exact count first, then smallest larger set trimmed to peopleCount, then largest smaller >=2 set.
+func SelectBestMatchingPin(candidates []MatchingCandidate, peopleCount int, seenPins map[string]bool) (MatchingCandidate, []string) {
+	sets := SelectMatchingSets(candidates, peopleCount, 1, seenPins)
+	if len(sets) == 0 {
+		return MatchingCandidate{}, nil
+	}
+	return sets[0], sets[0].URLs
 }
 
 func buildMatchingSearchQueries(query string, peopleCount int) []string {
@@ -841,12 +901,17 @@ func fetchMatchingCarouselPage(client *http.Client, searchQuery, bookmark string
 	return candidates, nextBookmark
 }
 
-// SearchPinterestMatchingIconsByCount searches Pinterest for multi-slide carousel/story pins and returns distinct profile URLs from one post matching peopleCount.
-func SearchPinterestMatchingIconsByCount(query string, peopleCount int, seenPins map[string]bool, startBookmark string) ([]PinResult, string) {
+// SearchPinterestMatchingSets searches Pinterest for multi-slide carousel/story pins and returns distinct profile URLs from up to setCount posts matching peopleCount (2..5).
+func SearchPinterestMatchingSets(query string, peopleCount int, setCount int, seenPins map[string]bool, startBookmark string) ([]PinResult, string) {
 	if peopleCount < 2 {
 		peopleCount = 2
-	} else if peopleCount > 6 {
-		peopleCount = 6
+	} else if peopleCount > 5 {
+		peopleCount = 5
+	}
+	if setCount < 1 {
+		setCount = 1
+	} else if setCount > 10 {
+		setCount = 10
 	}
 
 	client := &http.Client{Timeout: 12 * time.Second}
@@ -854,6 +919,9 @@ func SearchPinterestMatchingIconsByCount(query string, peopleCount int, seenPins
 
 	var allCandidates []MatchingCandidate
 	var firstBookmark string
+	var lastBM string
+	exactUnseenIDs := make(map[string]bool)
+	exactAnonCount := 0
 
 	for qi, sq := range queries {
 		bm := ""
@@ -870,43 +938,58 @@ func SearchPinterestMatchingIconsByCount(query string, peopleCount int, seenPins
 			if qi == 0 && firstBookmark == "" && nextBM != "" {
 				firstBookmark = nextBM
 			}
+			if nextBM != "" {
+				lastBM = nextBM
+			}
 
 			for _, c := range cands {
 				allCandidates = append(allCandidates, c)
 				if len(c.URLs) == peopleCount && (seenPins == nil || c.PinID == "" || !seenPins[c.PinID]) {
-					results := make([]PinResult, 0, len(c.URLs))
-					for i, u := range c.URLs {
-						results = append(results, PinResult{
-							ID:    c.PinID,
-							Title: fmt.Sprintf("Matching %d/%d", i+1, len(c.URLs)),
-							URL:   u,
-						})
+					if c.PinID == "" {
+						exactAnonCount++
+					} else {
+						exactUnseenIDs[c.PinID] = true
 					}
-					return results, nextBM
 				}
 			}
 
+			if len(exactUnseenIDs)+exactAnonCount >= setCount {
+				break
+			}
 			if nextBM == "" || nextBM == bm {
 				break
 			}
 			bm = nextBM
 		}
+		if len(exactUnseenIDs)+exactAnonCount >= setCount {
+			break
+		}
 	}
 
-	chosen, selectedURLs := SelectBestMatchingPin(allCandidates, peopleCount, seenPins)
-	if len(selectedURLs) < 2 {
+	chosenSets := SelectMatchingSets(allCandidates, peopleCount, setCount, seenPins)
+	if len(chosenSets) == 0 {
 		return nil, firstBookmark
 	}
 
-	results := make([]PinResult, 0, len(selectedURLs))
-	for i, u := range selectedURLs {
-		results = append(results, PinResult{
-			ID:    chosen.PinID,
-			Title: fmt.Sprintf("Matching %d/%d", i+1, len(selectedURLs)),
-			URL:   u,
-		})
+	var results []PinResult
+	for setIdx, chosen := range chosenSets {
+		for imgIdx, u := range chosen.URLs {
+			results = append(results, PinResult{
+				ID:    chosen.PinID,
+				Title: fmt.Sprintf("Set %d (%d/%d)", setIdx+1, imgIdx+1, len(chosen.URLs)),
+				URL:   u,
+			})
+		}
+	}
+	if lastBM != "" {
+		return results, lastBM
 	}
 	return results, firstBookmark
+}
+
+// SearchPinterestMatchingIconsByCount searches Pinterest for a single multi-slide matching post matching peopleCount (2..5).
+func SearchPinterestMatchingIconsByCount(query string, peopleCount int, seenPins map[string]bool, startBookmark string) ([]PinResult, string) {
+	return SearchPinterestMatchingSets(query, peopleCount, 1, seenPins, startBookmark)
 }
 
 func SearchPinterestMatchingIcons(query string, count int) []PinResult {
@@ -961,7 +1044,7 @@ func SearchPinterestLens(base64Image string, aspect string, count int) []PinResu
 	return parsePinterestData(data, aspect)
 }
 
-// ParseMatchingCount parses a user count choice ("2".."6", "/3", or Arabic digits) returning 2..6 or 0 if invalid.
+// ParseMatchingCount parses a user count choice ("2".."5", "/3", or Arabic digits) returning 2..5 or 0 if invalid.
 func ParseMatchingCount(raw string) int {
 	clean := strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(raw), "/"))
 	if clean == "" {
@@ -973,7 +1056,7 @@ func ParseMatchingCount(raw string) int {
 	)
 	clean = replacer.Replace(clean)
 	n, err := strconv.Atoi(clean)
-	if err != nil || n < 2 || n > 6 {
+	if err != nil || n < 2 || n > 5 {
 		return 0
 	}
 	return n

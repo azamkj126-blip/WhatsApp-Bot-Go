@@ -481,14 +481,14 @@ func eventHandler(client *whatsmeow.Client, evt interface{}) {
 			readyToSearch := false
 
 			if req.Stage == "matching_count" {
-				if n := pinterest.ParseMatchingCount(choice); n >= 2 && n <= 6 {
+				if n := pinterest.ParseMatchingCount(choice); n >= 2 && n <= 5 {
 					aspect = "matching"
 					overrideCount = n
 					readyToSearch = true
 				} else if strings.HasPrefix(choice, "/") {
 					client.SendMessage(context.Background(), v.Info.Chat, &waProto.Message{
 						ExtendedTextMessage: &waProto.ExtendedTextMessage{
-							Text: proto.String("اختر عدد الأشخاص للتطقيم من 2 إلى 6 فقط (مثال: 3 أو /3)"),
+							Text: proto.String("اختر عدد الأشخاص للتطقيم من 2 إلى 5 فقط (مثال: 3 أو /3)"),
 							ContextInfo: &waProto.ContextInfo{
 								StanzaID:      proto.String(v.Info.ID),
 								Participant:   proto.String(v.Info.Sender.String()),
@@ -517,9 +517,9 @@ func eventHandler(client *whatsmeow.Client, evt interface{}) {
 					readyToSearch = true
 				case "4":
 					pinterest.SetPendingMatchingCount(v.Info.Chat.String(), req)
-					prompt := "تبي التطقيم لكم شخص؟ (من 2 إلى 6)\n\nأرسل الرقم (مثال: 3 أو /3)"
+					prompt := "تبي التطقيم لكم شخص؟ (من 2 إلى 5)\n\nأرسل الرقم (مثال: 3 أو /3)"
 					if req.Query != "" && !strings.EqualFold(req.Query, "Visual Search") {
-						prompt = fmt.Sprintf("تبي التطقيم لـ \"%s\" لكم شخص؟ (من 2 إلى 6)\n\nأرسل الرقم (مثال: 3 أو /3)", req.Query)
+						prompt = fmt.Sprintf("تبي التطقيم لـ \"%s\" لكم شخص؟ (من 2 إلى 5)\n\nأرسل الرقم (مثال: 3 أو /3)", req.Query)
 					}
 					client.SendMessage(context.Background(), v.Info.Chat, &waProto.Message{
 						ExtendedTextMessage: &waProto.ExtendedTextMessage{
@@ -547,7 +547,7 @@ func eventHandler(client *whatsmeow.Client, evt interface{}) {
 							suffix = ""
 							aspect = last.Aspect
 							overrideCount = last.Count
-							if aspect == "matching" && last.PeopleCount >= 2 && last.PeopleCount <= 6 {
+							if aspect == "matching" && last.PeopleCount >= 2 && last.PeopleCount <= 5 {
 								overrideCount = last.PeopleCount
 							}
 							currentBookmark = last.Bookmark
@@ -566,6 +566,10 @@ func eventHandler(client *whatsmeow.Client, evt interface{}) {
 				pinterest.ClearPending(v.Info.Chat.String())
 				chatID := v.Info.Chat.String()
 				requestedPeopleCount := overrideCount
+				requestedSetCount := req.Count
+				if requestedSetCount < 1 {
+					requestedSetCount = 1
+				}
 
 				go func() {
 					var results []pinterest.PinResult
@@ -574,14 +578,20 @@ func eventHandler(client *whatsmeow.Client, evt interface{}) {
 					if aspect == "foryou" {
 						results = pinterest.ForYouPinterest("all")
 					} else if aspect == "matching" {
-						if requestedPeopleCount < 2 || requestedPeopleCount > 6 {
+						if requestedPeopleCount < 2 || requestedPeopleCount > 5 {
 							requestedPeopleCount = 2
 						}
-						seenPins := pinterest.GetSeenMatchingPins(chatID)
-						results, newBookmark = pinterest.SearchPinterestMatchingIconsByCount(req.Query, requestedPeopleCount, seenPins, currentBookmark)
-						if len(results) > 0 && results[0].ID != "" {
-							pinterest.RecordSeenMatchingPin(chatID, results[0].ID)
+						if requestedSetCount > 10 {
+							requestedSetCount = 10
 						}
+						seenPins := pinterest.GetSeenMatchingPins(chatID)
+						results, newBookmark = pinterest.SearchPinterestMatchingSets(req.Query, requestedPeopleCount, requestedSetCount, seenPins, currentBookmark)
+						for _, res := range results {
+							if res.ID != "" {
+								pinterest.RecordSeenMatchingPin(chatID, res.ID)
+							}
+						}
+						overrideCount = len(results)
 					} else if req.IsVisual && req.Base64Image != "" {
 						results = pinterest.SearchPinterestLens(req.Base64Image, aspect, overrideCount)
 					} else if aspect == "gif" {
@@ -593,7 +603,7 @@ func eventHandler(client *whatsmeow.Client, evt interface{}) {
 					}
 
 					if aspect == "matching" {
-						pinterest.SetLastMatchingSearch(chatID, req.Query, requestedPeopleCount, newBookmark)
+						pinterest.SetLastMatchingSearch(chatID, req.Query, requestedPeopleCount, requestedSetCount, newBookmark)
 					} else {
 						pinterest.SetLastSearch(chatID, req.Query, aspect, overrideCount, req.IsVisual, req.Base64Image, newBookmark)
 					}

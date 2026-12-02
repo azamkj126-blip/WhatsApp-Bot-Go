@@ -1724,7 +1724,7 @@ func showCommands(ctx *BotContext) {
 ║ ◈ .عزل ┊ عزل الموسيقى عن الصوت.
 ║ ◈ .كاريوكي / .اكابيلا ┊ فصل صوت المغني أو اللحن.
 ║ ◈ .بينتريست / .بحث [كلمة] ┊ بحث صور بينتريست.
-║ ◈ .فوريو / .تطقيم [2-6] / .random / /5 ┊ صور وGIF.
+║ ◈ .فوريو / .تطقيم [2-5] / .random / /5 ┊ صور وGIF.
 ║
 ╠═══『 𖤐 03 | الأنمي والمانجا والروايات 』
 ║ ◈ .انمي [اسم] ┊ البحث والمشاهدة.
@@ -2654,20 +2654,25 @@ func refreshPinterest(ctx *BotContext) {
 				results = pinterest.ForYouPinterest("all")
 			} else if last.Aspect == "matching" {
 				peopleCount := last.PeopleCount
-				if peopleCount < 2 || peopleCount > 6 {
-					peopleCount = last.Count
-				}
-				if peopleCount < 2 || peopleCount > 6 {
+				if peopleCount < 2 || peopleCount > 5 {
 					peopleCount = 2
 				}
-				expectedCount = peopleCount
+				setCount := last.Count
+				if setCount < 1 {
+					setCount = 1
+				} else if setCount > 10 {
+					setCount = 10
+				}
 				seenPins := pinterest.GetSeenMatchingPins(chatID)
 				var newBm string
-				results, newBm = pinterest.SearchPinterestMatchingIconsByCount(last.Query, peopleCount, seenPins, last.Bookmark)
-				if len(results) > 0 && results[0].ID != "" {
-					pinterest.RecordSeenMatchingPin(chatID, results[0].ID)
+				results, newBm = pinterest.SearchPinterestMatchingSets(last.Query, peopleCount, setCount, seenPins, last.Bookmark)
+				for _, res := range results {
+					if res.ID != "" {
+						pinterest.RecordSeenMatchingPin(chatID, res.ID)
+					}
 				}
-				pinterest.SetLastMatchingSearch(chatID, last.Query, peopleCount, newBm)
+				expectedCount = len(results)
+				pinterest.SetLastMatchingSearch(chatID, last.Query, peopleCount, setCount, newBm)
 			} else if last.IsVisual && last.Base64Image != "" {
 				results = pinterest.SearchPinterestLens(last.Base64Image, last.Aspect, last.Count)
 			} else {
@@ -2816,7 +2821,7 @@ func pinterestMatchingIcons(ctx *BotContext) {
 			if results[0].ID != "" {
 				pinterest.RecordSeenMatchingPin(chatID, results[0].ID)
 			}
-			pinterest.SetLastMatchingSearch(chatID, query, peopleCount, newBm)
+			pinterest.SetLastMatchingSearch(chatID, query, peopleCount, 1, newBm)
 
 			sentCount := 0
 			for i, res := range results {

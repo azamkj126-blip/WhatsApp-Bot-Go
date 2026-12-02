@@ -134,13 +134,38 @@ func TestSelectBestMatchingPin_CountPriorityAndSeen(t *testing.T) {
 	}
 }
 
+func TestSelectMatchingSets_MultipleSets(t *testing.T) {
+	candidates := []MatchingCandidate{
+		{PinID: "p2", URLs: []string{"u1", "u2"}},
+		{PinID: "p3a", URLs: []string{"a1", "a2", "a3"}},
+		{PinID: "p3b", URLs: []string{"b1", "b2", "b3"}},
+		{PinID: "p4", URLs: []string{"c1", "c2", "c3", "c4"}},
+		{PinID: "p3c", URLs: []string{"d1", "d2", "d3"}},
+	}
+
+	sets := SelectMatchingSets(candidates, 3, 4, nil)
+	if len(sets) != 4 {
+		t.Fatalf("expected 4 sets, got %d: %+v", len(sets), sets)
+	}
+	// Exact 3-slide sets must come first, then trimmed 4-slide set
+	if sets[0].PinID != "p3a" || sets[1].PinID != "p3b" || sets[2].PinID != "p3c" || sets[3].PinID != "p4" {
+		t.Fatalf("unexpected set order: %+v", sets)
+	}
+	for i, s := range sets {
+		if len(s.URLs) != 3 {
+			t.Errorf("set %d expected 3 URLs, got %d", i, len(s.URLs))
+		}
+	}
+}
+
 func TestParseMatchingCountAndQuery(t *testing.T) {
 	countCases := map[string]int{
 		"2":   2,
 		"/3":  3,
 		" 4 ": 4,
 		"٥":   5,
-		"/٦":  6,
+		"/٦":  0,
+		"6":   0,
 		"1":   0,
 		"7":   0,
 		"abc": 0,
