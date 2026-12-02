@@ -6,6 +6,8 @@ import (
 	"image/color"
 	"strings"
 	"testing"
+
+	"github.com/alexgorbatchev/goshazam/pkg/audio"
 )
 
 func TestGroupChaptersByLanguageAndSorting(t *testing.T) {
@@ -174,5 +176,14 @@ func TestQuranSurahLookupAndPDF(t *testing.T) {
 	})
 	if err != nil || len(pdfBytes) < 1000 || string(pdfBytes[:4]) != "%PDF" {
 		t.Fatalf("invalid generated Arabic PDF: err=%v len=%d", err, len(pdfBytes))
+	}
+}
+
+func TestPCM16LESegmentCreation(t *testing.T) {
+	// 1 second of 16kHz mono PCM16 = 32000 bytes
+	pcm := make([]byte, 32000)
+	seg, err := audio.FromPCM16LE(pcm, 16000, 1)
+	if err != nil || seg == nil {
+		t.Fatalf("FromPCM16LE failed: err=%v seg=%v", err, seg)
 	}
 }

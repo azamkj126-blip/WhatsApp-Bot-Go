@@ -38,12 +38,12 @@ func extractAudioSegmentFromFile(inputPath string, startSec int, durSec int) ([]
 		"-t", fmt.Sprintf("%d", durSec),
 		"-vn", "-sn", "-dn",
 		"-ar", "16000", "-ac", "1", "-c:a", "pcm_s16le",
-		"-f", "wav", "pipe:1",
+		"-f", "s16le", "pipe:1",
 	)
 	cmd := exec.Command(ff, args...)
 	var out bytes.Buffer
 	cmd.Stdout = &out
-	if err := cmd.Run(); err != nil || out.Len() < 1000 {
+	if err := cmd.Run(); err != nil || out.Len() < 16000 {
 		return nil, fmt.Errorf("failed audio extraction: %v", err)
 	}
 	return out.Bytes(), nil
@@ -58,12 +58,12 @@ func recognizeSongFromFile(ctx context.Context, inputPath string) (*models.Respo
 
 	// Try 0-10s first, then 12-22s if intro had silence/dialogue
 	for _, offset := range []int{0, 12} {
-		wavBytes, err := extractAudioSegmentFromFile(inputPath, offset, 10)
+		pcmBytes, err := extractAudioSegmentFromFile(inputPath, offset, 10)
 		if err != nil {
 			continue
 		}
-		seg, err := audio.DecodeWAVBytes(wavBytes)
-		wavBytes = nil
+		seg, err := audio.FromPCM16LE(pcmBytes, 16000, 1)
+		pcmBytes = nil
 		if err != nil || seg == nil {
 			debug.FreeOSMemory()
 			continue

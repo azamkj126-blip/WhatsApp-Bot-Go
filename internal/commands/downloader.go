@@ -234,11 +234,28 @@ func HandleDownloadCommand(ctx *BotContext) bool {
 
 func runYtDlp(args []string) ([]byte, error) {
 	yt := ytDlpBin()
-	attempts := [][]string{
-		appendCookiesIfPresent(append([]string{"--extractor-args", "youtube:player_client=tv_simply,web_safari,mweb"}, args...)),
-		append([]string{"--extractor-args", "youtube:player_client=tv_simply,android_vr"}, args...),
-		append([]string{"--extractor-args", "youtube:player_client=ios,mweb"}, args...),
-		args,
+	// Check if target URL is YouTube; for Instagram/TikTok/X, run directly with cookies first without YouTube client args
+	isYT := false
+	for _, a := range args {
+		if strings.Contains(a, "youtube.com") || strings.Contains(a, "youtu.be") || strings.HasPrefix(a, "ytsearch") {
+			isYT = true
+			break
+		}
+	}
+
+	var attempts [][]string
+	if isYT {
+		attempts = [][]string{
+			appendCookiesIfPresent(append([]string{"--extractor-args", "youtube:player_client=tv_simply,web_safari,mweb"}, args...)),
+			append([]string{"--extractor-args", "youtube:player_client=tv_simply,android_vr"}, args...),
+			append([]string{"--extractor-args", "youtube:player_client=ios,mweb"}, args...),
+			args,
+		}
+	} else {
+		attempts = [][]string{
+			appendCookiesIfPresent(args),
+			args,
+		}
 	}
 	var lastOut []byte
 	var lastErr error
@@ -281,6 +298,17 @@ func ensureWhatsAppMP4(rawPath string, finalPath string) (string, error) {
 
 	vInfo := strings.ToLower(strings.TrimSpace(string(vOut)))
 	aInfo := strings.ToLower(strings.TrimSpace(string(aOut)))
+	if aInfo == "" {
+		// Fallback probe via ffmpeg -i in case ffprobe is absent on host
+		ffOut, _ := exec.Command(ff, "-hide_banner", "-i", rawPath).CombinedOutput()
+		if strings.Contains(string(ffOut), "Audio:") {
+			aInfo = "unknown"
+			if strings.Contains(strings.ToLower(string(ffOut)), "audio: aac") {
+				aInfo = "aac"
+			}
+		}
+	}
+	fmt.Printf("[DL] raw=%s vInfo=%q aInfo=%q\n", rawPath, vInfo, aInfo)
 
 	isCompatVideo := strings.Contains(vInfo, "h264") && strings.Contains(vInfo, "yuv420p")
 	isCompatAudio := aInfo != "" && strings.Contains(aInfo, "aac")
