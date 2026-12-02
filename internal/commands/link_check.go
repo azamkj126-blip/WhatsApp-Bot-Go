@@ -356,13 +356,15 @@ func formatLinkCheckReport(r linkInspection) string {
 	return strings.TrimSpace(sb.String())
 }
 
-// HandleLinkCheck inspects a URL (inline or from replied message) for redirects, SSL, and phishing threats.
-func HandleLinkCheck(ctx *BotContext) {
+func extractURLArg(ctx *BotContext, prefixes ...string) string {
 	text := strings.TrimSpace(ctx.Text)
 	arg := ""
 	lower := strings.ToLower(text)
-	if strings.HasPrefix(lower, ".فحص رابط") {
-		arg = strings.TrimSpace(text[len(".فحص رابط"):])
+	for _, p := range prefixes {
+		if strings.HasPrefix(lower, strings.ToLower(p)) {
+			arg = strings.TrimSpace(text[len(p):])
+			break
+		}
 	}
 
 	if arg == "" {
@@ -385,13 +387,108 @@ func HandleLinkCheck(ctx *BotContext) {
 
 	found := reURLExtract.FindString(arg)
 	if found == "" {
-		// Allow bare domain after .فحص رابط like "bit.ly/abc"
 		fields := strings.Fields(arg)
 		if len(fields) > 0 && strings.Contains(fields[0], ".") {
 			found = fields[0]
 		}
 	}
+	return strings.TrimSpace(found)
+}
 
+func shortenURLWithProviders(rawTarget string) (string, error) {
+	target := strings.TrimSpace(rawTarget)
+	if !strings.HasPrefix(strings.ToLower(target), "http://") && !strings.HasPrefix(strings.ToLower(target), "https://") {
+		target = "https://" + target
+	}
+	pu, err := url.Parse(target)
+	if err != nil || pu.Hostname() == "" {
+		return "", fmt.Errorf("صيغة الرابط غير صالحة")
+	}
+	if isPrivateOrLoopbackHost(pu.Hostname()) {
+		return "", fmt.Errorf("لا يمكن اختصار رابط داخلي أو محلي")
+	}
+
+	client := &http.Client{Timeout: 10 * time.Second}
+	encoded := url.QueryEscape(target)
+	providers := []string{
+		"https://is.gd/create.php?format=simple&url=" + encoded,
+		"https://tinyurl.com/api-create.php?url=" + encoded,
+		"https://clck.ru/--?url=" + encoded,
+	}
+
+	for _, endpoint := range providers {
+		req, err := http.NewRequest("GET", endpoint, nil)
+		if err != nil {
+			continue
+		}
+		req.Header.Set("User-Agent", "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 Chrome/125.0.0.0 Safari/537.36")
+		resp, err := client.Do(req)
+		if err != nil {
+			continue
+		}
+		bodyBytes, _ := io.ReadAll(io.LimitReader(resp.Body, 2048))
+		resp.Body.Close()
+		short := strings.TrimSpace(string(bodyBytes))
+		if resp.StatusCode == 200 && (strings.HasPrefix(short, "https://") || strings.HasPrefix(short, "http://")) && !strings.ContainsAny(short, " \n\r\t") {
+			return short, nil
+		}
+	}
+	return "", fmt.Errorf("تعذر اختصار الرابط حالياً، جرب مرة أخرى")
+}
+
+func formatUnshortenReport(r linkInspection) string {
+	var sb strings.Builder
+	sb.WriteString("🔓 *نتيجة فك اختصار الرابط*\n\n")
+	sb.WriteString(fmt.Sprintf("🔗 *الرابط المختصر:* %s\n", r.OriginalURL))
+	sb.WriteString(fmt.Sprintf("🎯 *الوجهة الحقيقية:* %s\n", r.FinalURL))
+	if r.PageTitle != "" {
+		sb.WriteString(fmt.Sprintf("📄 *عنوان الصفحة:* %s\n", r.PageTitle))
+	}
+	if len(r.Hops) > 1 {
+		sb.WriteString(fmt.Sprintf("↪️ *التحويلات (%d):*\n", len(r.Hops)-1))
+		for i, hop := range r.Hops {
+			sb.WriteString(fmt.Sprintf("  %d. %s\n", i+1, hop))
+		}
+	}
+	if r.PhishHit || r.RiskLevel == "danger" {
+		sb.WriteString("\n🚨 *تنبيه أمان:* هذا الرابط يبدو مشبوهاً أو خطيراً!")
+	}
+	return strings.TrimSpace(sb.String())
+}
+
+// HandleShortenURL shortens a long URL using public no-key shortening providers.
+func HandleShortenURL(ctx *BotContext) {
+	found := extractURLArg(ctx, ".اختصار")
+	if found == "" {
+		sendMessage(ctx, "أرسل الرابط بعد `.اختصار` أو رد على رسالة فيها رابط بـ `.اختصار`")
+		return
+	}
+	go func() {
+		short, err := shortenURLWithProviders(found)
+		if err != nil {
+			sendMessage(ctx, err.Error())
+			return
+		}
+		sendMessage(ctx, fmt.Sprintf("✂️ *تم اختصار الرابط:*\n%s", short))
+	}()
+}
+
+// HandleUnshortenURL reveals the true final destination of a shortened URL before clicking it.
+func HandleUnshortenURL(ctx *BotContext) {
+	found := extractURLArg(ctx, ".فك اختصار")
+	if found == "" {
+		sendMessage(ctx, "أرسل الرابط بعد `.فك اختصار` أو رد على رسالة فيها رابط بـ `.فك اختصار`")
+		return
+	}
+	go func() {
+		report := inspectLink(found)
+		sendMessage(ctx, formatUnshortenReport(report))
+	}()
+}
+
+// HandleLinkCheck inspects a URL (inline or from replied message) for redirects, SSL, and phishing threats.
+func HandleLinkCheck(ctx *BotContext) {
+	found := extractURLArg(ctx, ".فحص رابط")
 	if found == "" {
 		sendMessage(ctx, "أرسل الرابط بعد `.فحص رابط` أو رد على رسالة فيها رابط بـ `.فحص رابط`")
 		return

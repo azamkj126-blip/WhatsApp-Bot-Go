@@ -6,8 +6,10 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"os"
 	"os/exec"
+	"regexp"
 	"runtime/debug"
 	"strconv"
 	"strings"
@@ -121,9 +123,10 @@ func searchMetadata(target string, allowSCFallback bool, query string) (string, 
 	baseArgs := []string{target, "--dump-json", "--no-warnings", "--no-playlist", "--no-check-certificate"}
 
 	attempts := [][]string{
-		appendCookiesIfPresent(append(append([]string{}, baseArgs...), "--extractor-args", "youtube:player_client=tv_simply,web_safari,mweb")),
-		append(append([]string{}, baseArgs...), "--extractor-args", "youtube:player_client=tv_simply,android_vr"),
-		append(append([]string{}, baseArgs...), "--extractor-args", "youtube:player_client=ios,mweb"),
+		appendCookiesIfPresent(append(append([]string{}, baseArgs...), "--extractor-args", "youtube:player_client=android_vr,web_safari,mweb")),
+		append(append([]string{}, baseArgs...), "--extractor-args", "youtube:player_client=android_vr"),
+		append(append([]string{}, baseArgs...), "--extractor-args", "youtube:player_client=ios"),
+		append(append([]string{}, baseArgs...), "--extractor-args", "youtube:player_client=tv,web_embedded"),
 		baseArgs,
 	}
 
@@ -245,11 +248,16 @@ func runYtDlp(args []string) ([]byte, error) {
 
 	var attempts [][]string
 	if isYT {
+		var jsArgs []string
+		if _, err := exec.LookPath("node"); err == nil {
+			jsArgs = []string{"--js-runtimes", "node"}
+		}
 		attempts = [][]string{
-			appendCookiesIfPresent(append([]string{"--extractor-args", "youtube:player_client=tv_simply,web_safari,mweb"}, args...)),
-			append([]string{"--extractor-args", "youtube:player_client=tv_simply,android_vr"}, args...),
-			append([]string{"--extractor-args", "youtube:player_client=ios,mweb"}, args...),
-			args,
+			appendCookiesIfPresent(append(append([]string{"--extractor-args", "youtube:player_client=android_vr,web_safari,mweb"}, jsArgs...), args...)),
+			append([]string{"--extractor-args", "youtube:player_client=android_vr"}, args...),
+			append([]string{"--extractor-args", "youtube:player_client=ios"}, args...),
+			append(append([]string{"--extractor-args", "youtube:player_client=tv,web_embedded"}, jsArgs...), args...),
+			append(jsArgs, args...),
 		}
 	} else {
 		attempts = [][]string{
@@ -313,9 +321,16 @@ func ensureWhatsAppMP4(rawPath string, finalPath string) (string, error) {
 	isCompatVideo := strings.Contains(vInfo, "h264") && strings.Contains(vInfo, "yuv420p")
 	isCompatAudio := aInfo != "" && strings.Contains(aInfo, "aac")
 
-	// Fast zero-reencode remux if already H.264 + AAC
+	// Keep H.264 video untouched; normalize audio to stereo 44.1kHz LC-AAC for 100% WhatsApp compatibility
 	if isCompatVideo && (isCompatAudio || aInfo == "") {
-		if err := exec.Command(ff, "-y", "-i", rawPath, "-c", "copy", "-movflags", "+faststart", finalPath).Run(); err == nil {
+		ffmpegArgs := []string{"-threads", "1", "-y", "-i", rawPath, "-c:v", "copy"}
+		if isCompatAudio {
+			ffmpegArgs = append(ffmpegArgs, "-c:a", "aac", "-ac", "2", "-ar", "44100", "-b:a", "128k")
+		} else {
+			ffmpegArgs = append(ffmpegArgs, "-c:a", "copy")
+		}
+		ffmpegArgs = append(ffmpegArgs, "-movflags", "+faststart", finalPath)
+		if err := exec.Command(ff, ffmpegArgs...).Run(); err == nil {
 			if st, err := os.Stat(finalPath); err == nil && st.Size() > 0 {
 				return finalPath, nil
 			}
@@ -382,14 +397,126 @@ func hasAudioStream(path string) bool {
 	return strings.Contains(string(ffOut), "Audio:")
 }
 
-func processDownload(ctx *BotContext, url string, mode string) {
-	processDownloadWithQuery(ctx, url, mode, "")
+var reSaveTikAnchor = regexp.MustCompile(`(?is)<a[^>]+href=["'](https://dl\.snapcdn\.app/[^"']+)["'][^>]*>(.*?)</a>`)
+
+func isTikTokURL(rawURL string) bool {
+	lower := strings.ToLower(rawURL)
+	return strings.Contains(lower, "tiktok.com") || strings.Contains(lower, "vm.tiktok.com") || strings.Contains(lower, "vt.tiktok.com")
 }
 
-func processDownloadWithQuery(ctx *BotContext, url string, mode string, fallbackQuery string) {
+func isInstagramURL(rawURL string) bool {
+	lower := strings.ToLower(rawURL)
+	return strings.Contains(lower, "instagram.com") || strings.Contains(lower, "instagr.am")
+}
+
+func extractSaveTikMediaURL(htmlData string, wantAudio bool) string {
+	matches := reSaveTikAnchor.FindAllStringSubmatch(htmlData, -1)
+	if len(matches) == 0 {
+		return ""
+	}
+	var videoURL, audioURL string
+	for _, m := range matches {
+		href := strings.TrimSpace(m[1])
+		label := strings.ToLower(m[2])
+		if strings.Contains(label, "mp3") || strings.Contains(label, "audio") {
+			if audioURL == "" {
+				audioURL = href
+			}
+		} else {
+			if videoURL == "" {
+				videoURL = href
+			}
+		}
+	}
+	if wantAudio {
+		if audioURL != "" {
+			return audioURL
+		}
+		return matches[len(matches)-1][1]
+	}
+	if videoURL != "" {
+		return videoURL
+	}
+	return matches[0][1]
+}
+
+func tryDownloadTikTokViaSaveTik(targetURL, mode, tmpBase string) (string, bool) {
+	client := &http.Client{Timeout: 20 * time.Second}
+	form := "q=" + url.QueryEscape(targetURL) + "&lang=en"
+	req, err := http.NewRequest("POST", "https://savetik.co/api/ajaxSearch", strings.NewReader(form))
+	if err != nil {
+		return "", false
+	}
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded; charset=UTF-8")
+	req.Header.Set("User-Agent", "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 Chrome/125.0.0.0 Safari/537.36")
+	req.Header.Set("Origin", "https://savetik.co")
+	req.Header.Set("Referer", "https://savetik.co/")
+
+	resp, err := client.Do(req)
+	if err != nil {
+		return "", false
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != 200 {
+		return "", false
+	}
+
+	var apiRes struct {
+		Status string `json:"status"`
+		Data   string `json:"data"`
+	}
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 512*1024)).Decode(&apiRes); err != nil {
+		return "", false
+	}
+	if apiRes.Status != "ok" || apiRes.Data == "" {
+		return "", false
+	}
+
+	mediaURL := extractSaveTikMediaURL(apiRes.Data, mode != "video")
+	if mediaURL == "" {
+		return "", false
+	}
+
+	dlReq, err := http.NewRequest("GET", mediaURL, nil)
+	if err != nil {
+		return "", false
+	}
+	dlReq.Header.Set("User-Agent", "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 Chrome/125.0.0.0 Safari/537.36")
+	dlResp, err := client.Do(dlReq)
+	if err != nil {
+		return "", false
+	}
+	defer dlResp.Body.Close()
+	if dlResp.StatusCode != 200 {
+		return "", false
+	}
+
+	ext := ".mp4"
+	if mode != "video" {
+		ext = ".mp3"
+	}
+	outPath := tmpBase + "_tik" + ext
+	f, err := os.Create(outPath)
+	if err != nil {
+		return "", false
+	}
+	written, copyErr := io.Copy(f, io.LimitReader(dlResp.Body, 45*1024*1024))
+	f.Close()
+	if copyErr != nil || written < 4096 {
+		os.Remove(outPath)
+		return "", false
+	}
+	return outPath, true
+}
+
+func processDownload(ctx *BotContext, targetURL string, mode string) {
+	processDownloadWithQuery(ctx, targetURL, mode, "")
+}
+
+func processDownloadWithQuery(ctx *BotContext, targetURL string, mode string, fallbackQuery string) {
 	tmpFile := "/tmp/dl_" + strconv.FormatInt(time.Now().UnixNano(), 10)
 	defer func() {
-		for _, ext := range []string{".mp4", "_wa.mp4", ".mp3", ".webm", ".m4a", ".mkv"} {
+		for _, ext := range []string{".mp4", "_wa.mp4", "_tik.mp4", "_tik.mp3", "_alt.mp4", "_aud.m4a", "_mux.mp4", ".mp3", ".webm", ".m4a", ".mkv"} {
 			os.Remove(tmpFile + ext)
 		}
 		debug.FreeOSMemory()
@@ -400,22 +527,40 @@ func processDownloadWithQuery(ctx *BotContext, url string, mode string, fallback
 	var err error
 	var finalFile string
 
-	if mode == "video" {
+	if isTikTokURL(targetURL) {
+		if tikFile, ok := tryDownloadTikTokViaSaveTik(targetURL, mode, tmpFile); ok {
+			if mode == "video" {
+				converted, convErr := ensureWhatsAppMP4(tikFile, tmpFile+"_wa.mp4")
+				if convErr == nil {
+					finalFile = converted
+				}
+			} else {
+				finalFile = tikFile
+			}
+		}
+	}
+
+	if finalFile == "" && mode == "video" {
 		rawFile := tmpFile + ".mp4"
 		waFile := tmpFile + "_wa.mp4"
+		fmtSelector := "bv*[vcodec^=avc1][height<=720]+ba/bv*[height<=720]+ba/b[acodec!=none][vcodec!=none][ext=mp4]/b[acodec!=none][vcodec!=none]/bv*+ba/b"
+		if isInstagramURL(targetURL) {
+			// Prefer Instagram's pre-muxed video+audio MP4 before falling back to DASH video+audio merge
+			fmtSelector = "b[acodec!=none][vcodec!=none][ext=mp4]/b[acodec!=none][vcodec!=none]/bv*[vcodec^=avc1]+ba/bv*+ba/b"
+		}
 		args := []string{
 			"--ffmpeg-location", ff,
 			"--max-filesize", "40M",
 			"--no-warnings",
 			"--no-playlist",
 			"--no-check-certificate",
-			"-f", "bv*[vcodec^=avc1][height<=720]+ba/bv*[height<=720]+ba/b[acodec!=none][vcodec!=none][ext=mp4]/b[acodec!=none][vcodec!=none]/bv*+ba/b",
+			"-f", fmtSelector,
 			"--merge-output-format", "mp4",
-			url,
+			targetURL,
 			"-o", rawFile,
 		}
 		out, err = runYtDlp(args)
-		// Guard: if downloaded stream unexpectedly lacks audio, retry forcing combined audio+video stream
+		// Guard: if downloaded stream unexpectedly lacks audio, retry combined stream then separate audio mux
 		if err == nil && !hasAudioStream(rawFile) {
 			altRaw := tmpFile + "_alt.mp4"
 			altArgs := []string{
@@ -426,7 +571,7 @@ func processDownloadWithQuery(ctx *BotContext, url string, mode string, fallback
 				"--no-check-certificate",
 				"-f", "best[acodec!=none][vcodec!=none]/bestvideo+bestaudio",
 				"--merge-output-format", "mp4",
-				url,
+				targetURL,
 				"-o", altRaw,
 			}
 			if _, altErr := runYtDlp(altArgs); altErr == nil {
@@ -438,6 +583,30 @@ func processDownloadWithQuery(ctx *BotContext, url string, mode string, fallback
 				}
 			}
 		}
+		if err == nil && !hasAudioStream(rawFile) {
+			audFile := tmpFile + "_aud.m4a"
+			audArgs := []string{
+				"--ffmpeg-location", ff,
+				"--max-filesize", "15M",
+				"--no-warnings",
+				"--no-playlist",
+				"--no-check-certificate",
+				"-f", "ba/bestaudio",
+				targetURL,
+				"-o", audFile,
+			}
+			if _, audErr := runYtDlp(audArgs); audErr == nil {
+				if stAud, sErr := os.Stat(audFile); sErr == nil && stAud.Size() > 0 {
+					muxFile := tmpFile + "_mux.mp4"
+					if muxErr := exec.Command(ff, "-threads", "1", "-y", "-i", rawFile, "-i", audFile, "-map", "0:v:0", "-map", "1:a:0", "-c:v", "copy", "-c:a", "aac", "-ac", "2", "-ar", "44100", "-b:a", "128k", "-shortest", "-movflags", "+faststart", muxFile).Run(); muxErr == nil {
+						if stMux, mErr := os.Stat(muxFile); mErr == nil && stMux.Size() > 0 && hasAudioStream(muxFile) {
+							os.Remove(rawFile)
+							rawFile = muxFile
+						}
+					}
+				}
+			}
+		}
 		if err == nil {
 			converted, convErr := ensureWhatsAppMP4(rawFile, waFile)
 			if convErr != nil {
@@ -446,7 +615,7 @@ func processDownloadWithQuery(ctx *BotContext, url string, mode string, fallback
 			}
 			finalFile = converted
 		}
-	} else {
+	} else if finalFile == "" {
 		finalFile = tmpFile + ".mp3"
 		args := []string{
 			"--ffmpeg-location", ff,
@@ -457,7 +626,7 @@ func processDownloadWithQuery(ctx *BotContext, url string, mode string, fallback
 			"-f", "bestaudio/best",
 			"-x",
 			"--audio-format", "mp3",
-			url,
+			targetURL,
 			"-o", finalFile,
 		}
 		out, err = runYtDlp(args)

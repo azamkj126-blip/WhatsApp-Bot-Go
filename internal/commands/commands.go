@@ -281,7 +281,7 @@ var twoWordCommands = map[string]bool{
 	".بحث قسم": true, ".كل الاقسام": true,
 	".كل الأقسام": true, ".قائمة الكراتين": true, ".حذف الاغنية": true, ".حذف روابطي": true,
 	".ملصق بصوت": true, ".qr code": true, ".فك qr": true, ".ريسيت لينك": true,
-	".فحص رابط": true, ".كشف المحذوف": true, ".مرة وحدة": true, ".مرة واحدة": true,
+	".فحص رابط": true, ".فك اختصار": true, ".كشف المحذوف": true, ".مرة وحدة": true, ".مرة واحدة": true,
 	".كلمات فقط": true, ".بيكسل ارت": true, ".بيكسل آرت": true,
 	".من هو": true, ".من هي": true, ".اسماء الله": true, ".أسماء الله": true,
 }
@@ -696,6 +696,10 @@ func Handle(ctx *BotContext) {
 		HandleDecodeQR(ctx)
 	case ".فحص رابط":
 		HandleLinkCheck(ctx)
+	case ".اختصار":
+		HandleShortenURL(ctx)
+	case ".فك اختصار":
+		HandleUnshortenURL(ctx)
 	case ".مرة وحدة", ".مرة واحدة":
 		HandleRetrieveViewOnce(ctx)
 	case ".كشف المحذوف", ".محذوف":
@@ -914,7 +918,7 @@ func editAlias(ctx *BotContext) {
 	if trimmed != "" {
 		parts := strings.Fields(trimmed)
 		if len(parts) >= 2 {
-			twcs := []string{".فك ميوت", ".تعديل امر", ".تعديل رد", ".تعديل حقوق", ".تعديل حقوقي", ".تعديل حزمة", ".تعديل ملصق", ".معلومات هبهبية", ".سحب اشراف", ".منع امر", ".منع منع", ".فك منع امر", ".سماح امر", ".اعرف الرقم"}
+			twcs := []string{".فك ميوت", ".تعديل امر", ".تعديل رد", ".تعديل حقوق", ".تعديل حقوقي", ".تعديل حزمة", ".تعديل ملصق", ".معلومات هبهبية", ".سحب اشراف", ".منع امر", ".منع منع", ".فك منع امر", ".سماح امر", ".اعرف الرقم", ".فك اختصار"}
 			isTwoWord := false
 			lowerTrimmed := strings.ToLower(trimmed)
 			for _, twc := range twcs {
@@ -1026,7 +1030,7 @@ func editOutput(ctx *BotContext) {
 	if strings.HasPrefix(newOutput, ".") {
 		var foundExplicitCmd string
 		var remainingText string
-		twcs := []string{".فك ميوت", ".تعديل امر", ".تعديل رد", ".تعديل حقوق", ".تعديل حقوقي", ".تعديل حزمة", ".تعديل ملصق", ".معلومات هبهبية", ".سحب اشراف", ".منع امر", ".منع منع", ".فك منع امر", ".سماح امر", ".اعرف الرقم"}
+		twcs := []string{".فك ميوت", ".تعديل امر", ".تعديل رد", ".تعديل حقوق", ".تعديل حقوقي", ".تعديل حزمة", ".تعديل ملصق", ".معلومات هبهبية", ".سحب اشراف", ".منع امر", ".منع منع", ".فك منع امر", ".سماح امر", ".اعرف الرقم", ".فك اختصار"}
 		lowerNew := strings.ToLower(newOutput)
 		for _, twc := range twcs {
 			if strings.HasPrefix(lowerNew, twc+" ") || strings.HasPrefix(lowerNew, twc+"\n") {
@@ -1751,6 +1755,7 @@ func showCommands(ctx *BotContext) {
 ║ ◈ .qr code [رابط] / .qr ┊ إنشاء رمز QR.
 ║ ◈ .فك qr ┊ قراءة QR من صورة أو ملصق.
 ║ ◈ .فحص رابط [رابط] ┊ فحص أمان الرابط والتحويلات.
+║ ◈ .اختصار / .فك اختصار [رابط] ┊ اختصار وكشف الروابط.
 ║ ◈ .كشف المحذوف / .محذوف ┊ كشف الرسائل المحذوفة (أو .محذوف خاص).
 ║
 ╠═══『 𖤐 06 | الألعاب ويوغي يو 』
