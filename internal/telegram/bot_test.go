@@ -164,3 +164,50 @@ func TestDispatchUserbotCommand_ZeroEmojisAndPendingFlow(t *testing.T) {
 		t.Fatalf("expected matching people prompt, got %+v", respMatchPrompt)
 	}
 }
+
+func TestHandleInlineQuery_MenuAndPinterest(t *testing.T) {
+	var sentMethod string
+	var payload map[string]interface{}
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		sentMethod = r.URL.Path
+		_ = json.NewDecoder(r.Body).Decode(&payload)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"ok":true,"result":true}`))
+	}))
+	defer srv.Close()
+
+	bot := NewBot("123:test")
+	bot.Client.HTTP = &http.Client{Transport: rewriteTransport{base: srv.URL, rt: srv.Client().Transport}}
+
+	bot.HandleUpdate(&Update{
+		InlineQuery: &InlineQuery{
+			ID:    "iq1",
+			From:  User{ID: 777},
+			Query: ".اوامر",
+		},
+	})
+	if !strings.HasSuffix(sentMethod, "/answerInlineQuery") {
+		t.Fatalf("expected answerInlineQuery, got %s", sentMethod)
+	}
+	results, _ := payload["results"].([]interface{})
+	if len(results) == 0 {
+		t.Fatal("expected inline results for .اوامر")
+	}
+	first := results[0].(map[string]interface{})
+	if first["reply_markup"] == nil {
+		t.Fatal("expected clickable inline keyboard in inline result")
+	}
+
+	bot.HandleUpdate(&Update{
+		InlineQuery: &InlineQuery{
+			ID:    "iq2",
+			From:  User{ID: 777},
+			Query: ".بينتريست anime 3",
+		},
+	})
+	results2, _ := payload["results"].([]interface{})
+	if len(results2) == 0 || results2[0].(map[string]interface{})["reply_markup"] == nil {
+		t.Fatal("expected clickable pin keyboard in inline result")
+	}
+}

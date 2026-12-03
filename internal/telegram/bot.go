@@ -263,8 +263,97 @@ func normalizeTelegramCommand(rawText string) (cmd string, arg string) {
 func (b *Bot) handleInlineQuery(iq *InlineQuery) {
 	q := strings.TrimSpace(iq.Query)
 	if q == "" {
+		res := []map[string]interface{}{{
+			"type":  "article",
+			"id":    "menu_default",
+			"title": "[ BAYMAX // القائمة الرئيسية ]",
+			"input_message_content": map[string]interface{}{
+				"message_text":             mainMenuText(),
+				"parse_mode":               "HTML",
+				"disable_web_page_preview": true,
+			},
+			"reply_markup": mainMenuKeyboard(),
+		}}
+		_ = b.Client.AnswerInlineQuery(iq.ID, res)
 		return
 	}
+
+	cmd, arg := normalizeTelegramCommand(q)
+	switch cmd {
+	case ".اوامر", ".أوامر", "/start", "/menu", "/help", "menu":
+		res := []map[string]interface{}{{
+			"type":  "article",
+			"id":    fmt.Sprintf("menu_%d", time.Now().UnixNano()),
+			"title": "[ BAYMAX // القائمة الرئيسية بالأزرار ]",
+			"input_message_content": map[string]interface{}{
+				"message_text":             mainMenuText(),
+				"parse_mode":               "HTML",
+				"disable_web_page_preview": true,
+			},
+			"reply_markup": mainMenuKeyboard(),
+		}}
+		_ = b.Client.AnswerInlineQuery(iq.ID, res)
+		return
+
+	case ".بينتريست", ".بحث", "/pin":
+		query, count := parseQueryAndTrailCount(arg, 4, 12)
+		if query == "" {
+			query = "anime"
+		}
+		sid := b.savePinSession(iq.From.ID, query, count)
+		res := []map[string]interface{}{{
+			"type":  "article",
+			"id":    "pin_" + sid,
+			"title": fmt.Sprintf("[ بينتريست — %s ]", query),
+			"input_message_content": map[string]interface{}{
+				"message_text":             fmt.Sprintf("<b>[ بينتريست ]</b>\n━━━━━━━━━━━━━━━━━━━━━━\nاختر نوع الصور لـ <code>%s</code> (العدد: %d):", escHTML(query), count),
+				"parse_mode":               "HTML",
+				"disable_web_page_preview": true,
+			},
+			"reply_markup": pinTypeKeyboard(sid),
+		}}
+		_ = b.Client.AnswerInlineQuery(iq.ID, res)
+		return
+
+	case ".قران", ".قرآن", "/quran":
+		res := []map[string]interface{}{{
+			"type":  "article",
+			"id":    fmt.Sprintf("quran_%d", time.Now().UnixNano()),
+			"title": "[ القرآن الكريم — 30 جزء PDF ]",
+			"input_message_content": map[string]interface{}{
+				"message_text":             "<b>[ القرآن الكريم — اختر الجزء ]</b>\n━━━━━━━━━━━━━━━━━━━━━━\nاختر أي جزء لتصفح السور أو تحميله بصيغة PDF:",
+				"parse_mode":               "HTML",
+				"disable_web_page_preview": true,
+			},
+			"reply_markup": quranJuzKeyboard(1),
+		}}
+		_ = b.Client.AnswerInlineQuery(iq.ID, res)
+		return
+
+	case ".اكيناتور", ".أكيناتور", ".مارد", "/akinator":
+		state, err := commands.StartAkinatorClean()
+		if err != nil {
+			return
+		}
+		b.mu.Lock()
+		b.akiSessions["inl:"+strconv.FormatInt(iq.From.ID, 10)] = state
+		b.mu.Unlock()
+		txt := fmt.Sprintf("<b>[ أكيناتور — السؤال %d ]</b>\n━━━━━━━━━━━━━━━━━━━━━━\n%s", state.Step, escHTML(state.Question))
+		res := []map[string]interface{}{{
+			"type":  "article",
+			"id":    fmt.Sprintf("aki_%d", time.Now().UnixNano()),
+			"title": "[ لعبة أكيناتور ]",
+			"input_message_content": map[string]interface{}{
+				"message_text":             txt,
+				"parse_mode":               "HTML",
+				"disable_web_page_preview": true,
+			},
+			"reply_markup": akiQuestionKeyboard(false),
+		}}
+		_ = b.Client.AnswerInlineQuery(iq.ID, res)
+		return
+	}
+
 	pins, _ := pinterest.SearchPinterest(q+" icons", "icon", 10, "")
 	var results []map[string]interface{}
 	for i, p := range pins {
@@ -284,31 +373,49 @@ func (b *Bot) handleInlineQuery(iq *InlineQuery) {
 
 func (b *Bot) handleCallback(cq *CallbackQuery) {
 	b.Client.AnswerCallbackQuery(cq.ID, "")
-	if cq.Message == nil {
+	isInline := cq.Message == nil && cq.InlineMessageID != ""
+	if cq.Message == nil && cq.InlineMessageID == "" {
 		return
 	}
-	chatID := cq.Message.Chat.ID
-	msgID := cq.Message.MessageID
+
+	var chatID, msgID int64
+	var chatKey string
+	if isInline {
+		chatID = cq.From.ID
+		chatKey = "inl:" + strconv.FormatInt(cq.From.ID, 10)
+	} else {
+		chatID = cq.Message.Chat.ID
+		msgID = cq.Message.MessageID
+		chatKey = strconv.FormatInt(chatID, 10)
+	}
+
+	editCurrent := func(text string, markup *InlineKeyboardMarkup) {
+		if isInline {
+			_ = b.Client.EditInlineMessageText(cq.InlineMessageID, text, markup)
+		} else {
+			_ = b.Client.EditMessageText(chatID, msgID, text, markup)
+		}
+	}
+
 	data := cq.Data
-	chatKey := strconv.FormatInt(chatID, 10)
 
 	switch {
 	case data == "menu:home":
-		_ = b.Client.EditMessageText(chatID, msgID, mainMenuText(), mainMenuKeyboard())
+		editCurrent(mainMenuText(), mainMenuKeyboard())
 
 	case strings.HasPrefix(data, "menu:cat:"):
 		cat := strings.TrimPrefix(data, "menu:cat:")
-		_ = b.Client.EditMessageText(chatID, msgID, categoryMenuText(cat), categoryMenuKeyboard(cat))
+		editCurrent(categoryMenuText(cat), categoryMenuKeyboard(cat))
 
 	case data == "menu:asma":
-		_ = b.Client.EditMessageText(chatID, msgID, escHTML(commands.FetchAsmaAlHusnaClean()), backToMenuKeyboard())
+		editCurrent(escHTML(commands.FetchAsmaAlHusnaClean()), backToMenuKeyboard())
 
 	case strings.HasPrefix(data, "menu:quran:"):
 		page, _ := strconv.Atoi(strings.TrimPrefix(data, "menu:quran:"))
 		if page != 2 {
 			page = 1
 		}
-		_ = b.Client.EditMessageText(chatID, msgID, "<b>[ القرآن الكريم — اختر الجزء ]</b>\n━━━━━━━━━━━━━━━━━━━━━━\nاختر أي جزء لتصفح السور أو تحميله بصيغة PDF:", quranJuzKeyboard(page))
+		editCurrent("<b>[ القرآن الكريم — اختر الجزء ]</b>\n━━━━━━━━━━━━━━━━━━━━━━\nاختر أي جزء لتصفح السور أو تحميله بصيغة PDF:", quranJuzKeyboard(page))
 
 	case strings.HasPrefix(data, "quran:juz:"):
 		juz, _ := strconv.Atoi(strings.TrimPrefix(data, "quran:juz:"))
@@ -317,7 +424,7 @@ func (b *Bot) handleCallback(cq *CallbackQuery) {
 			_ = b.Client.SendMessage(chatID, msgID, "تعذر جلب سور الجزء المطلوب.", nil)
 			return
 		}
-		_ = b.Client.EditMessageText(chatID, msgID, fmt.Sprintf("<b>[ الجزء %d — اختر السورة ]</b>\n━━━━━━━━━━━━━━━━━━━━━━", juz), quranSurahsKeyboard(juz, surahs))
+		editCurrent(fmt.Sprintf("<b>[ الجزء %d — اختر السورة ]</b>\n━━━━━━━━━━━━━━━━━━━━━━", juz), quranSurahsKeyboard(juz, surahs))
 
 	case strings.HasPrefix(data, "quran:juzpdf:"):
 		juz, _ := strconv.Atoi(strings.TrimPrefix(data, "quran:juzpdf:"))
@@ -366,7 +473,11 @@ func (b *Bot) handleCallback(cq *CallbackQuery) {
 		b.akiSessions[chatKey] = state
 		b.mu.Unlock()
 		txt := fmt.Sprintf("<b>[ أكيناتور — السؤال %d ]</b>\n━━━━━━━━━━━━━━━━━━━━━━\n%s", state.Step, escHTML(state.Question))
-		_ = b.Client.SendMessage(chatID, msgID, txt, akiQuestionKeyboard(false))
+		if isInline {
+			editCurrent(txt, akiQuestionKeyboard(false))
+		} else {
+			_ = b.Client.SendMessage(chatID, msgID, txt, akiQuestionKeyboard(false))
+		}
 
 	case strings.HasPrefix(data, "aki:ans:"):
 		code := strings.TrimPrefix(data, "aki:ans:")
@@ -374,29 +485,29 @@ func (b *Bot) handleCallback(cq *CallbackQuery) {
 		state := b.akiSessions[chatKey]
 		b.mu.Unlock()
 		if state == nil {
-			_ = b.Client.EditMessageText(chatID, msgID, "انتهت الجلسة. اضغط لبدء لعبة جديدة.", categoryMenuKeyboard("5"))
+			editCurrent("انتهت الجلسة. اضغط لبدء لعبة جديدة.", categoryMenuKeyboard("5"))
 			return
 		}
 		if err := commands.AnswerAkinatorClean(state, code); err != nil {
-			_ = b.Client.EditMessageText(chatID, msgID, escHTML(err.Error()), categoryMenuKeyboard("5"))
+			editCurrent(escHTML(err.Error()), categoryMenuKeyboard("5"))
 			return
 		}
 		if state.Guessing {
 			txt := fmt.Sprintf("<b>[ تخمين أكيناتور ]</b>\n━━━━━━━━━━━━━━━━━━━━━━\n<b>%s</b>\n<i>%s</i>\n\nهل إجابتي صحيحة؟", escHTML(state.GuessName), escHTML(state.GuessDesc))
-			if state.GuessImg != "" {
+			if state.GuessImg != "" && !isInline {
 				_ = b.Client.SendPhotoURL(chatID, msgID, state.GuessImg, fmt.Sprintf("<b>%s</b>\n%s", escHTML(state.GuessName), escHTML(state.GuessDesc)))
 			}
-			_ = b.Client.EditMessageText(chatID, msgID, txt, akiQuestionKeyboard(true))
+			editCurrent(txt, akiQuestionKeyboard(true))
 			return
 		}
 		txt := fmt.Sprintf("<b>[ أكيناتور — السؤال %d ]</b>\n━━━━━━━━━━━━━━━━━━━━━━\n%s", state.Step, escHTML(state.Question))
-		_ = b.Client.EditMessageText(chatID, msgID, txt, akiQuestionKeyboard(false))
+		editCurrent(txt, akiQuestionKeyboard(false))
 
 	case data == "aki:guess:yes":
 		b.mu.Lock()
 		delete(b.akiSessions, chatKey)
 		b.mu.Unlock()
-		_ = b.Client.EditMessageText(chatID, msgID, "<b>[ تم الفوز ]</b>\n━━━━━━━━━━━━━━━━━━━━━━\nتم تخمين الشخصية بنجاح.", categoryMenuKeyboard("5"))
+		editCurrent("<b>[ تم الفوز ]</b>\n━━━━━━━━━━━━━━━━━━━━━━\nتم تخمين الشخصية بنجاح.", categoryMenuKeyboard("5"))
 
 	case data == "aki:guess:no":
 		b.mu.Lock()
@@ -406,17 +517,17 @@ func (b *Bot) handleCallback(cq *CallbackQuery) {
 			return
 		}
 		if err := commands.ResumeAkinatorClean(state); err != nil {
-			_ = b.Client.EditMessageText(chatID, msgID, escHTML(err.Error()), categoryMenuKeyboard("5"))
+			editCurrent(escHTML(err.Error()), categoryMenuKeyboard("5"))
 			return
 		}
 		txt := fmt.Sprintf("<b>[ أكيناتور — السؤال %d ]</b>\n━━━━━━━━━━━━━━━━━━━━━━\n%s", state.Step, escHTML(state.Question))
-		_ = b.Client.EditMessageText(chatID, msgID, txt, akiQuestionKeyboard(false))
+		editCurrent(txt, akiQuestionKeyboard(false))
 
 	case data == "aki:stop":
 		b.mu.Lock()
 		delete(b.akiSessions, chatKey)
 		b.mu.Unlock()
-		_ = b.Client.EditMessageText(chatID, msgID, "تم إنهاء لعبة أكيناتور.", categoryMenuKeyboard("5"))
+		editCurrent("تم إنهاء لعبة أكيناتور.", categoryMenuKeyboard("5"))
 
 	case strings.HasPrefix(data, "manga:pick:"):
 		parts := strings.Split(data, ":")
@@ -441,7 +552,7 @@ func (b *Bot) handleCallback(cq *CallbackQuery) {
 		ms.Title = chosen.Title
 		ms.Chapters = chapters
 		b.mu.Unlock()
-		_ = b.Client.EditMessageText(chatID, msgID, fmt.Sprintf("<b>[ %s — اختر الفصل ]</b>\n━━━━━━━━━━━━━━━━━━━━━━\nعدد الفصول المتاحة: %d", escHTML(chosen.Title), len(chapters)), buildMangaChapterKeyboard(parts[2], chapters, 0))
+		editCurrent(fmt.Sprintf("<b>[ %s — اختر الفصل ]</b>\n━━━━━━━━━━━━━━━━━━━━━━\nعدد الفصول المتاحة: %d", escHTML(chosen.Title), len(chapters)), buildMangaChapterKeyboard(parts[2], chapters, 0))
 
 	case strings.HasPrefix(data, "manga:page:"):
 		parts := strings.Split(data, ":")
@@ -455,7 +566,7 @@ func (b *Bot) handleCallback(cq *CallbackQuery) {
 		if ms == nil {
 			return
 		}
-		_ = b.Client.EditMessageText(chatID, msgID, fmt.Sprintf("<b>[ %s — اختر الفصل ]</b>\n━━━━━━━━━━━━━━━━━━━━━━\nصفحة %d", escHTML(ms.Title), page+1), buildMangaChapterKeyboard(parts[2], ms.Chapters, page))
+		editCurrent(fmt.Sprintf("<b>[ %s — اختر الفصل ]</b>\n━━━━━━━━━━━━━━━━━━━━━━\nصفحة %d", escHTML(ms.Title), page+1), buildMangaChapterKeyboard(parts[2], ms.Chapters, page))
 
 	case strings.HasPrefix(data, "manga:ch:"):
 		parts := strings.Split(data, ":")
@@ -537,7 +648,7 @@ func (b *Bot) handleCallback(cq *CallbackQuery) {
 			_ = b.Client.SendMessage(chatID, msgID, "انتهت صلاحية الجلسة، أعد كتابة أمر البحث.", nil)
 			return
 		}
-		_ = b.Client.EditMessageText(chatID, msgID, fmt.Sprintf("<b>[ التطقيم ]</b>\n━━━━━━━━━━━━━━━━━━━━━━\nالبحث: <code>%s</code>\nعدد التطقيمات: <code>%d</code>\n\nاختر عدد الأشخاص (من 2 إلى 5):", escHTML(sess.Query), sess.Count), pinMatchPeopleKeyboard(sid))
+		editCurrent(fmt.Sprintf("<b>[ التطقيم ]</b>\n━━━━━━━━━━━━━━━━━━━━━━\nالبحث: <code>%s</code>\nعدد التطقيمات: <code>%d</code>\n\nاختر عدد الأشخاص (من 2 إلى 5):", escHTML(sess.Query), sess.Count), pinMatchPeopleKeyboard(sid))
 
 	case strings.HasPrefix(data, "pin:back:"):
 		sid := strings.TrimPrefix(data, "pin:back:")
@@ -545,7 +656,7 @@ func (b *Bot) handleCallback(cq *CallbackQuery) {
 		if !ok {
 			return
 		}
-		_ = b.Client.EditMessageText(chatID, msgID, fmt.Sprintf("<b>[ بينتريست ]</b>\n━━━━━━━━━━━━━━━━━━━━━━\nاختر نوع الصور لـ <code>%s</code>:", escHTML(sess.Query)), pinTypeKeyboard(sid))
+		editCurrent(fmt.Sprintf("<b>[ بينتريست ]</b>\n━━━━━━━━━━━━━━━━━━━━━━\nاختر نوع الصور لـ <code>%s</code>:", escHTML(sess.Query)), pinTypeKeyboard(sid))
 
 	case strings.HasPrefix(data, "pin:match:"):
 		parts := strings.Split(data, ":")

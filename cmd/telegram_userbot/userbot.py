@@ -15,9 +15,12 @@ API_ID = int(os.environ.get("TG_API_ID", "0"))
 API_HASH = os.environ.get("TG_API_HASH", "")
 SESSION_PATH = os.environ.get("TG_SESSION_PATH", "/home/lennox/tdata_session")
 BRIDGE_URL = os.environ.get("TELEGRAM_BRIDGE_URL", "http://127.0.0.1:8787/api/dispatch")
+INLINE_BOT_USERNAME = os.environ.get("TELEGRAM_BOT_USERNAME", "").strip().lstrip("@")
 
 bot_sent_ids: Set[int] = set()
 pending_chats: Set[int] = set()
+
+INLINE_MENU_PREFIXES = (".اوامر", ".أوامر", "/start", "/menu", "/help", ".بينتريست", ".بحث", "/pin", ".قران", ".قرآن", "/quran", ".اكيناتور", ".أكيناتور", ".مارد", "/akinator")
 
 
 def record_sent(msg):
@@ -124,6 +127,18 @@ async def process_event(client: TelegramClient, event):
     except Exception as e:
         record_sent(await event.reply(f"تعذر تنفيذ أمر الإدارة: {e}"))
         return
+
+    # If a companion @BotFather bot is configured, trigger its clickable inline buttons directly!
+    low_cmd = text.split()[0].lower()
+    if INLINE_BOT_USERNAME and any(low_cmd == p or low_cmd.startswith(p + "@") for p in INLINE_MENU_PREFIXES):
+        try:
+            inq = await client.inline_query(INLINE_BOT_USERNAME, text)
+            if inq and len(inq) > 0:
+                sent = await inq[0].click(event.chat_id, reply_to=event.id)
+                record_sent(sent)
+                return
+        except Exception:
+            pass
 
     media_b64 = ""
     media_name = ""

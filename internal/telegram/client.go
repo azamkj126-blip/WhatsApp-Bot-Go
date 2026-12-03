@@ -76,10 +76,11 @@ type Message struct {
 }
 
 type CallbackQuery struct {
-	ID      string   `json:"id"`
-	From    User     `json:"from"`
-	Message *Message `json:"message"`
-	Data    string   `json:"data"`
+	ID              string   `json:"id"`
+	From            User     `json:"from"`
+	Message         *Message `json:"message"`
+	InlineMessageID string   `json:"inline_message_id"`
+	Data            string   `json:"data"`
 }
 
 type InlineQuery struct {
@@ -322,6 +323,20 @@ func (c *Client) EditMessageText(chatID, msgID int64, text string, markup *Inlin
 	return err
 }
 
+func (c *Client) EditInlineMessageText(inlineMsgID, text string, markup *InlineKeyboardMarkup) error {
+	payload := map[string]interface{}{
+		"inline_message_id":        inlineMsgID,
+		"text":                     text,
+		"parse_mode":               "HTML",
+		"disable_web_page_preview": true,
+	}
+	if markup != nil {
+		payload["reply_markup"] = markup
+	}
+	_, err := c.postJSON("editMessageText", payload)
+	return err
+}
+
 func (c *Client) AnswerCallbackQuery(id, text string) {
 	_, _ = c.postJSON("answerCallbackQuery", map[string]interface{}{
 		"callback_query_id": id,
@@ -479,7 +494,8 @@ func (c *Client) AnswerInlineQuery(queryID string, results []map[string]interfac
 	_, err := c.postJSON("answerInlineQuery", map[string]interface{}{
 		"inline_query_id": queryID,
 		"results":         results,
-		"cache_time":      60,
+		"cache_time":      5,
+		"is_personal":     true,
 	})
 	return err
 }
