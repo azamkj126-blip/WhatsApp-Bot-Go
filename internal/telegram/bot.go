@@ -23,11 +23,46 @@ type pinSession struct {
 	ChatID int64
 }
 
-// Bot orchestrates Telegram updates and routes commands to shared core services.
+type tgStickerPackSession struct {
+	SetName  string
+	Title    string
+	Created  bool
+	Count    int
+}
+
+type tgMangaSession struct {
+	Title    string
+	Results  []commands.MangaCandidate
+	Chapters []commands.MangaChapterCandidate
+}
+
+type tgNovelSession struct {
+	Results []commands.NovelCandidate
+}
+
+type tgTempMailSession struct {
+	Address string
+	Token   string
+}
+
+type tgWikiAltEntry struct {
+	Title string
+	Lang  string
+}
+
+// Bot orchestrates Telegram Bot API updates with clickable inline buttons (zero emojis).
 type Bot struct {
-	Client      *Client
-	pinSessions map[string]pinSession
-	pinMu       sync.RWMutex
+	Client       *Client
+	botUsername  string
+	mu           sync.RWMutex
+	pinSessions  map[string]pinSession
+	akiSessions  map[string]*commands.AkiCleanState
+	mangaSess    map[string]*tgMangaSession
+	novelSess    map[string]*tgNovelSession
+	mailSess     map[string]tgTempMailSession
+	packSess     map[int64]*tgStickerPackSession
+	wikiAlts     map[string]tgWikiAltEntry
+	pinRefresh   map[string]pinSession
 }
 
 // NewBot initializes a Bot instance with a Bot API token.
@@ -35,6 +70,13 @@ func NewBot(token string) *Bot {
 	return &Bot{
 		Client:      NewClient(token),
 		pinSessions: make(map[string]pinSession),
+		akiSessions: make(map[string]*commands.AkiCleanState),
+		mangaSess:   make(map[string]*tgMangaSession),
+		novelSess:   make(map[string]*tgNovelSession),
+		mailSess:    make(map[string]tgTempMailSession),
+		packSess:    make(map[int64]*tgStickerPackSession),
+		wikiAlts:    make(map[string]tgWikiAltEntry),
+		pinRefresh:  make(map[string]pinSession),
 	}
 }
 
@@ -50,29 +92,54 @@ func StartFromEnv() bool {
 	return true
 }
 
-// RegisterCommands configures native "/" command hints in Telegram.
+func (b *Bot) ensureUsername() string {
+	b.mu.RLock()
+	u := b.botUsername
+	b.mu.RUnlock()
+	if u != "" {
+		return u
+	}
+	if name, err := b.Client.GetMeUsername(); err == nil && name != "" {
+		b.mu.Lock()
+		b.botUsername = name
+		b.mu.Unlock()
+		return name
+	}
+	return ""
+}
+
+// RegisterCommands configures native "/" command hints in Telegram (admin commands intentionally omitted).
 func (b *Bot) RegisterCommands() {
+	b.ensureUsername()
 	cmds := []BotCommand{
-		{Command: "start", Description: "القائمة الرئيسية للبوت"},
-		{Command: "menu", Description: "عرض دليل الأوامر التفاعلي"},
-		{Command: "pin", Description: "بحث بينتريست بالأزرار والتطقيم"},
+		{Command: "start", Description: "القائمة الرئيسية التفاعلية"},
+		{Command: "menu", Description: "عرض جميع الأقسام بالأزرار"},
+		{Command: "pin", Description: "بحث بينتريست والتطقيم بالأزرار"},
 		{Command: "match", Description: "تطقيم بروفايلات (2 إلى 5 أشخاص)"},
 		{Command: "dl", Description: "تحميل فيديو (يوتيوب / تيك توك / انستا)"},
-		{Command: "song", Description: "تحميل صوت MP3"},
-		{Command: "lyrics", Description: "كلمات الأغنية مع الغلاف"},
-		{Command: "quran", Description: "تصفح القرآن الكريم (30 جزء PDF)"},
-		{Command: "tafsir", Description: "التفسير الميسر لسورة أو آية"},
-		{Command: "wiki", Description: "ملخص ويكيبيديا مع الصورة"},
-		{Command: "weather", Description: "حالة الطقس لمدينة"},
-		{Command: "prayer", Description: "مواعيد الصلاة لمدينة"},
-		{Command: "tr", Description: "ترجمة فورية للنص"},
-		{Command: "tts", Description: "تحويل النص إلى رسالة صوتية"},
-		{Command: "stt", Description: "تفريغ الصوت أو الفيديو لنص"},
+		{Command: "mp3", Description: "تحويل الفيديو إلى MP3"},
+		{Command: "manga", Description: "بحث وقراءة المانجا PDF"},
+		{Command: "book", Description: "بحث وتحميل الكتب والروايات PDF"},
+		{Command: "sticker", Description: "تحويل صورة/فيديو إلى ملصق"},
+		{Command: "circlesticker", Description: "صنع ملصق دائري احترافي"},
+		{Command: "nobgsticker", Description: "صنع ملصق شفاف بدون خلفية"},
+		{Command: "newpack", Description: "إنشاء حزمة ملصقات رسمية"},
+		{Command: "pixel", Description: "تحويل الصورة إلى Pixel Art"},
+		{Command: "sketch", Description: "تحويل الصورة إلى رسم بالقلم"},
+		{Command: "fonts", Description: "قائمة الخطوط الإنجليزية"},
+		{Command: "qr", Description: "إنشاء رمز QR"},
+		{Command: "unqr", Description: "قراءة رمز QR من صورة"},
+		{Command: "check", Description: "فحص أمان الرابط والتحويلات"},
 		{Command: "short", Description: "اختصار رابط طويل"},
 		{Command: "unshort", Description: "كشف الوجهة الحقيقية للرابط"},
-		{Command: "check", Description: "فحص أمان الرابط والتحويلات"},
-		{Command: "sticker", Description: "تحويل صورة إلى ملصق"},
-		{Command: "qr", Description: "إنشاء رمز QR"},
+		{Command: "akinator", Description: "لعبة أكيناتور التفاعلية"},
+		{Command: "quran", Description: "تصفح القرآن الكريم (30 جزء PDF)"},
+		{Command: "tafsir", Description: "التفسير الميسر"},
+		{Command: "hadith", Description: "حديث شريف مع الشرح"},
+		{Command: "prayer", Description: "مواعيد الصلاة"},
+		{Command: "wiki", Description: "ملخص ويكيبيديا مفصل"},
+		{Command: "weather", Description: "حالة الطقس"},
+		{Command: "tempmail", Description: "إنشاء بريد مؤقت وصندوق وارد"},
 	}
 	if err := b.Client.SetMyCommands(cmds); err != nil {
 		log.Printf("[Telegram] setMyCommands warning: %v", err)
@@ -115,9 +182,34 @@ func (b *Bot) HandleUpdate(u *Update) {
 	}
 }
 
+func downloadURLsConcurrently(urls []string, limit int) [][]byte {
+	if limit > 0 && len(urls) > limit {
+		urls = urls[:limit]
+	}
+	results := make([][]byte, len(urls))
+	var wg sync.WaitGroup
+	for i, u := range urls {
+		wg.Add(1)
+		go func(idx int, imgURL string) {
+			defer wg.Done()
+			if data, err := pinterest.DownloadImage(imgURL); err == nil && len(data) > 100 {
+				results[idx] = data
+			}
+		}(i, u)
+	}
+	wg.Wait()
+	var out [][]byte
+	for _, d := range results {
+		if len(d) > 0 {
+			out = append(out, d)
+		}
+	}
+	return out
+}
+
 func (b *Bot) savePinSession(chatID int64, query string, count int) string {
 	id := strconv.FormatInt(time.Now().UnixNano(), 36)
-	b.pinMu.Lock()
+	b.mu.Lock()
 	b.pinSessions[id] = pinSession{Query: query, Count: count, ChatID: chatID}
 	if len(b.pinSessions) > 300 {
 		for k := range b.pinSessions {
@@ -127,14 +219,14 @@ func (b *Bot) savePinSession(chatID int64, query string, count int) string {
 			}
 		}
 	}
-	b.pinMu.Unlock()
+	b.mu.Unlock()
 	return id
 }
 
 func (b *Bot) getPinSession(id string) (pinSession, bool) {
-	b.pinMu.RLock()
+	b.mu.RLock()
 	s, ok := b.pinSessions[id]
-	b.pinMu.RUnlock()
+	b.mu.RUnlock()
 	return s, ok
 }
 
@@ -143,7 +235,14 @@ func normalizeTelegramCommand(rawText string) (cmd string, arg string) {
 	if trimmed == "" {
 		return "", ""
 	}
-	twoWord := []string{".فك اختصار", ".فحص رابط", ".فك qr", ".اسم انمي", ".اسم الانمي", ".اسم مانجا", ".اسم المانجا", ".اسم الاغنية", ".اسم الأغنية", ".بيكسل ارت", ".بيكسل آرت", ".مواعيد صلاة", ".مواعيد الصلاة", ".اسماء الله", ".أسماء الله", ".قائمة الخطوط"}
+	twoWord := []string{
+		".فك اختصار", ".فحص رابط", ".فك qr", ".اسم انمي", ".اسم الانمي",
+		".اسم مانجا", ".اسم المانجا", ".اسم الاغنية", ".اسم الأغنية",
+		".بيكسل ارت", ".بيكسل آرت", ".مواعيد صلاة", ".مواعيد الصلاة",
+		".اسماء الله", ".أسماء الله", ".قائمة الخطوط", ".قائمة الاحاديث",
+		".عمل حزمة", ".صنع حزمة", ".انهاء الحزمة", ".الغاء الحزمة",
+		".ملصق دائري", ".ملصق شفاف", ".فك ميوت", ".منشن الكل",
+	}
 	low := strings.ToLower(trimmed)
 	for _, tw := range twoWord {
 		if low == tw || strings.HasPrefix(low, tw+" ") {
@@ -191,19 +290,26 @@ func (b *Bot) handleCallback(cq *CallbackQuery) {
 	chatID := cq.Message.Chat.ID
 	msgID := cq.Message.MessageID
 	data := cq.Data
+	chatKey := strconv.FormatInt(chatID, 10)
 
 	switch {
 	case data == "menu:home":
 		_ = b.Client.EditMessageText(chatID, msgID, mainMenuText(), mainMenuKeyboard())
+
 	case strings.HasPrefix(data, "menu:cat:"):
 		cat := strings.TrimPrefix(data, "menu:cat:")
-		_ = b.Client.EditMessageText(chatID, msgID, categoryMenuText(cat), backToMenuKeyboard())
+		_ = b.Client.EditMessageText(chatID, msgID, categoryMenuText(cat), categoryMenuKeyboard(cat))
+
+	case data == "menu:asma":
+		_ = b.Client.EditMessageText(chatID, msgID, escHTML(commands.FetchAsmaAlHusnaClean()), backToMenuKeyboard())
+
 	case strings.HasPrefix(data, "menu:quran:"):
 		page, _ := strconv.Atoi(strings.TrimPrefix(data, "menu:quran:"))
 		if page != 2 {
 			page = 1
 		}
 		_ = b.Client.EditMessageText(chatID, msgID, "<b>[ القرآن الكريم — اختر الجزء ]</b>\n━━━━━━━━━━━━━━━━━━━━━━\nاختر أي جزء لتصفح السور أو تحميله بصيغة PDF:", quranJuzKeyboard(page))
+
 	case strings.HasPrefix(data, "quran:juz:"):
 		juz, _ := strconv.Atoi(strings.TrimPrefix(data, "quran:juz:"))
 		surahs, err := commands.GetQuranJuzSurahs(juz)
@@ -212,6 +318,7 @@ func (b *Bot) handleCallback(cq *CallbackQuery) {
 			return
 		}
 		_ = b.Client.EditMessageText(chatID, msgID, fmt.Sprintf("<b>[ الجزء %d — اختر السورة ]</b>\n━━━━━━━━━━━━━━━━━━━━━━", juz), quranSurahsKeyboard(juz, surahs))
+
 	case strings.HasPrefix(data, "quran:juzpdf:"):
 		juz, _ := strconv.Atoi(strings.TrimPrefix(data, "quran:juzpdf:"))
 		pdfBytes, fname, err := commands.BuildJuzPDFBytes(juz)
@@ -220,6 +327,7 @@ func (b *Bot) handleCallback(cq *CallbackQuery) {
 			return
 		}
 		_ = b.Client.SendDocumentBytes(chatID, msgID, fname, pdfBytes, fmt.Sprintf("الجزء %d من القرآن الكريم", juz))
+
 	case strings.HasPrefix(data, "quran:surah:"):
 		surahNum := strings.TrimPrefix(data, "quran:surah:")
 		pdfBytes, fname, err := commands.BuildSurahPDFBytes(surahNum)
@@ -228,6 +336,200 @@ func (b *Bot) handleCallback(cq *CallbackQuery) {
 			return
 		}
 		_ = b.Client.SendDocumentBytes(chatID, msgID, fname, pdfBytes, "")
+
+	case data == "hadith:rand":
+		hText, err := commands.FetchHadithClean(0)
+		if err != nil {
+			_ = b.Client.SendMessage(chatID, msgID, escHTML(err.Error()), nil)
+			return
+		}
+		mk := backToMenuKeyboard([]InlineKeyboardButton{{Text: "حديث آخر", CallbackData: "hadith:rand"}})
+		_ = b.Client.SendMessage(chatID, msgID, escHTML(hText), mk)
+
+	case strings.HasPrefix(data, "hadith:cat:"):
+		idx, _ := strconv.Atoi(strings.TrimPrefix(data, "hadith:cat:"))
+		hText, err := commands.FetchHadithClean(idx)
+		if err != nil {
+			_ = b.Client.SendMessage(chatID, msgID, escHTML(err.Error()), nil)
+			return
+		}
+		mk := backToMenuKeyboard([]InlineKeyboardButton{{Text: "حديث آخر من القسم", CallbackData: "hadith:cat:" + strconv.Itoa(idx)}})
+		_ = b.Client.SendMessage(chatID, msgID, escHTML(hText), mk)
+
+	case data == "aki:start":
+		state, err := commands.StartAkinatorClean()
+		if err != nil {
+			_ = b.Client.SendMessage(chatID, msgID, escHTML(err.Error()), nil)
+			return
+		}
+		b.mu.Lock()
+		b.akiSessions[chatKey] = state
+		b.mu.Unlock()
+		txt := fmt.Sprintf("<b>[ أكيناتور — السؤال %d ]</b>\n━━━━━━━━━━━━━━━━━━━━━━\n%s", state.Step, escHTML(state.Question))
+		_ = b.Client.SendMessage(chatID, msgID, txt, akiQuestionKeyboard(false))
+
+	case strings.HasPrefix(data, "aki:ans:"):
+		code := strings.TrimPrefix(data, "aki:ans:")
+		b.mu.Lock()
+		state := b.akiSessions[chatKey]
+		b.mu.Unlock()
+		if state == nil {
+			_ = b.Client.EditMessageText(chatID, msgID, "انتهت الجلسة. اضغط لبدء لعبة جديدة.", categoryMenuKeyboard("5"))
+			return
+		}
+		if err := commands.AnswerAkinatorClean(state, code); err != nil {
+			_ = b.Client.EditMessageText(chatID, msgID, escHTML(err.Error()), categoryMenuKeyboard("5"))
+			return
+		}
+		if state.Guessing {
+			txt := fmt.Sprintf("<b>[ تخمين أكيناتور ]</b>\n━━━━━━━━━━━━━━━━━━━━━━\n<b>%s</b>\n<i>%s</i>\n\nهل إجابتي صحيحة؟", escHTML(state.GuessName), escHTML(state.GuessDesc))
+			if state.GuessImg != "" {
+				_ = b.Client.SendPhotoURL(chatID, msgID, state.GuessImg, fmt.Sprintf("<b>%s</b>\n%s", escHTML(state.GuessName), escHTML(state.GuessDesc)))
+			}
+			_ = b.Client.EditMessageText(chatID, msgID, txt, akiQuestionKeyboard(true))
+			return
+		}
+		txt := fmt.Sprintf("<b>[ أكيناتور — السؤال %d ]</b>\n━━━━━━━━━━━━━━━━━━━━━━\n%s", state.Step, escHTML(state.Question))
+		_ = b.Client.EditMessageText(chatID, msgID, txt, akiQuestionKeyboard(false))
+
+	case data == "aki:guess:yes":
+		b.mu.Lock()
+		delete(b.akiSessions, chatKey)
+		b.mu.Unlock()
+		_ = b.Client.EditMessageText(chatID, msgID, "<b>[ تم الفوز ]</b>\n━━━━━━━━━━━━━━━━━━━━━━\nتم تخمين الشخصية بنجاح.", categoryMenuKeyboard("5"))
+
+	case data == "aki:guess:no":
+		b.mu.Lock()
+		state := b.akiSessions[chatKey]
+		b.mu.Unlock()
+		if state == nil {
+			return
+		}
+		if err := commands.ResumeAkinatorClean(state); err != nil {
+			_ = b.Client.EditMessageText(chatID, msgID, escHTML(err.Error()), categoryMenuKeyboard("5"))
+			return
+		}
+		txt := fmt.Sprintf("<b>[ أكيناتور — السؤال %d ]</b>\n━━━━━━━━━━━━━━━━━━━━━━\n%s", state.Step, escHTML(state.Question))
+		_ = b.Client.EditMessageText(chatID, msgID, txt, akiQuestionKeyboard(false))
+
+	case data == "aki:stop":
+		b.mu.Lock()
+		delete(b.akiSessions, chatKey)
+		b.mu.Unlock()
+		_ = b.Client.EditMessageText(chatID, msgID, "تم إنهاء لعبة أكيناتور.", categoryMenuKeyboard("5"))
+
+	case strings.HasPrefix(data, "manga:pick:"):
+		parts := strings.Split(data, ":")
+		if len(parts) != 4 {
+			return
+		}
+		idx, _ := strconv.Atoi(parts[3])
+		b.mu.RLock()
+		ms := b.mangaSess[parts[2]]
+		b.mu.RUnlock()
+		if ms == nil || idx < 0 || idx >= len(ms.Results) {
+			_ = b.Client.SendMessage(chatID, msgID, "انتهت الجلسة، أعد البحث بـ /manga.", nil)
+			return
+		}
+		chosen := ms.Results[idx]
+		chapters, err := commands.FetchMangaChaptersClean(chosen.ID)
+		if err != nil {
+			_ = b.Client.SendMessage(chatID, msgID, escHTML(err.Error()), nil)
+			return
+		}
+		b.mu.Lock()
+		ms.Title = chosen.Title
+		ms.Chapters = chapters
+		b.mu.Unlock()
+		_ = b.Client.EditMessageText(chatID, msgID, fmt.Sprintf("<b>[ %s — اختر الفصل ]</b>\n━━━━━━━━━━━━━━━━━━━━━━\nعدد الفصول المتاحة: %d", escHTML(chosen.Title), len(chapters)), buildMangaChapterKeyboard(parts[2], chapters, 0))
+
+	case strings.HasPrefix(data, "manga:page:"):
+		parts := strings.Split(data, ":")
+		if len(parts) != 4 {
+			return
+		}
+		page, _ := strconv.Atoi(parts[3])
+		b.mu.RLock()
+		ms := b.mangaSess[parts[2]]
+		b.mu.RUnlock()
+		if ms == nil {
+			return
+		}
+		_ = b.Client.EditMessageText(chatID, msgID, fmt.Sprintf("<b>[ %s — اختر الفصل ]</b>\n━━━━━━━━━━━━━━━━━━━━━━\nصفحة %d", escHTML(ms.Title), page+1), buildMangaChapterKeyboard(parts[2], ms.Chapters, page))
+
+	case strings.HasPrefix(data, "manga:ch:"):
+		parts := strings.Split(data, ":")
+		if len(parts) != 4 {
+			return
+		}
+		idx, _ := strconv.Atoi(parts[3])
+		b.mu.RLock()
+		ms := b.mangaSess[parts[2]]
+		b.mu.RUnlock()
+		if ms == nil || idx < 0 || idx >= len(ms.Chapters) {
+			return
+		}
+		pdfBytes, fname, err := commands.BuildMangaChapterPDFBytes(ms.Title, ms.Chapters[idx])
+		if err != nil {
+			_ = b.Client.SendMessage(chatID, msgID, escHTML(err.Error()), nil)
+			return
+		}
+		_ = b.Client.SendDocumentBytes(chatID, msgID, fname, pdfBytes, ms.Title+" — Ch "+ms.Chapters[idx].Chapter)
+
+	case strings.HasPrefix(data, "novel:pick:"):
+		parts := strings.Split(data, ":")
+		if len(parts) != 4 {
+			return
+		}
+		idx, _ := strconv.Atoi(parts[3])
+		b.mu.RLock()
+		ns := b.novelSess[parts[2]]
+		b.mu.RUnlock()
+		if ns == nil || idx < 0 || idx >= len(ns.Results) {
+			_ = b.Client.SendMessage(chatID, msgID, "انتهت الجلسة، أعد البحث بـ /book.", nil)
+			return
+		}
+		pdfBytes, fname, err := commands.BuildNovelPDFBytes(ns.Results[idx])
+		if err != nil {
+			_ = b.Client.SendMessage(chatID, msgID, escHTML(err.Error()), nil)
+			return
+		}
+		_ = b.Client.SendDocumentBytes(chatID, msgID, fname, pdfBytes, ns.Results[idx].Title)
+
+	case strings.HasPrefix(data, "tempmail:check:"):
+		mid := strings.TrimPrefix(data, "tempmail:check:")
+		b.mu.RLock()
+		ms, ok := b.mailSess[mid]
+		b.mu.RUnlock()
+		if !ok {
+			_ = b.Client.SendMessage(chatID, msgID, "انتهت صلاحية جلسة البريد، أنشئ بريداً جديداً بـ /tempmail.", nil)
+			return
+		}
+		inbox, err := commands.CheckTempMailInboxClean(ms.Token)
+		if err != nil {
+			_ = b.Client.SendMessage(chatID, msgID, escHTML(err.Error()), nil)
+			return
+		}
+		mk := &InlineKeyboardMarkup{InlineKeyboard: [][]InlineKeyboardButton{
+			{{Text: "تحديث صندوق الوارد", CallbackData: "tempmail:check:" + mid}},
+		}}
+		_ = b.Client.SendMessage(chatID, msgID, fmt.Sprintf("<b>[ البريد: %s ]</b>\n━━━━━━━━━━━━━━━━━━━━━━\n%s", escHTML(ms.Address), escHTML(inbox)), mk)
+
+	case strings.HasPrefix(data, "wiki:alt:"):
+		wid := strings.TrimPrefix(data, "wiki:alt:")
+		b.mu.RLock()
+		entry, ok := b.wikiAlts[wid]
+		b.mu.RUnlock()
+		if !ok {
+			return
+		}
+		res, err := commands.FetchWikiRich("", entry.Lang, entry.Title)
+		if err != nil {
+			_ = b.Client.SendMessage(chatID, msgID, escHTML(err.Error()), nil)
+			return
+		}
+		b.sendWikiRichMessage(chatID, msgID, res)
+
 	case strings.HasPrefix(data, "pin:askmatch:"):
 		sid := strings.TrimPrefix(data, "pin:askmatch:")
 		sess, ok := b.getPinSession(sid)
@@ -235,7 +537,8 @@ func (b *Bot) handleCallback(cq *CallbackQuery) {
 			_ = b.Client.SendMessage(chatID, msgID, "انتهت صلاحية الجلسة، أعد كتابة أمر البحث.", nil)
 			return
 		}
-		_ = b.Client.EditMessageText(chatID, msgID, fmt.Sprintf("<b>[ التطقيم ]</b>\n━━━━━━━━━━━━━━━━━━━━━━\nالبحث: <code>%s</code>\nالعدد المطلوب: <code>%d</code>\n\nاختر عدد الأشخاص (من 2 إلى 5):", escHTML(sess.Query), sess.Count), pinMatchPeopleKeyboard(sid))
+		_ = b.Client.EditMessageText(chatID, msgID, fmt.Sprintf("<b>[ التطقيم ]</b>\n━━━━━━━━━━━━━━━━━━━━━━\nالبحث: <code>%s</code>\nعدد التطقيمات: <code>%d</code>\n\nاختر عدد الأشخاص (من 2 إلى 5):", escHTML(sess.Query), sess.Count), pinMatchPeopleKeyboard(sid))
+
 	case strings.HasPrefix(data, "pin:back:"):
 		sid := strings.TrimPrefix(data, "pin:back:")
 		sess, ok := b.getPinSession(sid)
@@ -243,6 +546,7 @@ func (b *Bot) handleCallback(cq *CallbackQuery) {
 			return
 		}
 		_ = b.Client.EditMessageText(chatID, msgID, fmt.Sprintf("<b>[ بينتريست ]</b>\n━━━━━━━━━━━━━━━━━━━━━━\nاختر نوع الصور لـ <code>%s</code>:", escHTML(sess.Query)), pinTypeKeyboard(sid))
+
 	case strings.HasPrefix(data, "pin:match:"):
 		parts := strings.Split(data, ":")
 		if len(parts) != 4 {
@@ -250,11 +554,12 @@ func (b *Bot) handleCallback(cq *CallbackQuery) {
 		}
 		sess, ok := b.getPinSession(parts[2])
 		if !ok {
-			_ = b.Client.SendMessage(chatID, msgID, "انتهت صلاحية الجلسة، أعد كتابة أمر البحث.", nil)
+			_ = b.Client.SendMessage(chatID, msgID, "انتهت صلاحية الجلسة، أعد البحث بـ /pin.", nil)
 			return
 		}
 		peopleCount, _ := strconv.Atoi(parts[3])
 		b.sendMatchingAlbums(chatID, msgID, sess.Query, peopleCount, sess.Count)
+
 	case strings.HasPrefix(data, "pin:cat:"):
 		parts := strings.Split(data, ":")
 		if len(parts) != 4 {
@@ -262,7 +567,7 @@ func (b *Bot) handleCallback(cq *CallbackQuery) {
 		}
 		sess, ok := b.getPinSession(parts[2])
 		if !ok {
-			_ = b.Client.SendMessage(chatID, msgID, "انتهت صلاحية الجلسة، أعد كتابة أمر البحث.", nil)
+			_ = b.Client.SendMessage(chatID, msgID, "انتهت صلاحية الجلسة، أعد البحث بـ /pin.", nil)
 			return
 		}
 		b.sendPinterestCategory(chatID, msgID, sess.Query, parts[3], sess.Count)
@@ -270,6 +575,17 @@ func (b *Bot) handleCallback(cq *CallbackQuery) {
 }
 
 func (b *Bot) handleMessage(msg *Message) {
+	// If user has an active Sticker Pack session and sends a photo/sticker without a command, auto-add it to the pack
+	if msg.From != nil && msg.Text == "" && (len(msg.Photo) > 0 || msg.Sticker != nil) {
+		b.mu.RLock()
+		ps := b.packSess[msg.From.ID]
+		b.mu.RUnlock()
+		if ps != nil {
+			b.addMediaToUserPack(msg, ps)
+			return
+		}
+	}
+
 	rawText := strings.TrimSpace(msg.Text)
 	if rawText == "" {
 		rawText = strings.TrimSpace(msg.Caption)
@@ -282,10 +598,49 @@ func (b *Bot) handleMessage(msg *Message) {
 	chatID := msg.Chat.ID
 	msgID := msg.MessageID
 
+	// Hidden Group Admin commands (functional in groups, hidden from all menus)
+	if msg.Chat.Type != "private" {
+		switch cmd {
+		case ".حذف":
+			if msg.ReplyToMessage != nil {
+				_ = b.Client.DeleteMessage(chatID, msg.ReplyToMessage.MessageID)
+			}
+			_ = b.Client.DeleteMessage(chatID, msgID)
+			return
+		case ".طرد":
+			if msg.ReplyToMessage != nil && msg.ReplyToMessage.From != nil {
+				if err := b.Client.BanChatMember(chatID, msg.ReplyToMessage.From.ID); err == nil {
+					_ = b.Client.SendMessage(chatID, msgID, "تم طرد العضو.", nil)
+				}
+			}
+			return
+		case ".ميوت":
+			if msg.ReplyToMessage != nil && msg.ReplyToMessage.From != nil {
+				if err := b.Client.RestrictChatMemberSend(chatID, msg.ReplyToMessage.From.ID, false); err == nil {
+					_ = b.Client.SendMessage(chatID, msgID, "تم كتم العضو.", nil)
+				}
+			}
+			return
+		case ".فك ميوت":
+			if msg.ReplyToMessage != nil && msg.ReplyToMessage.From != nil {
+				if err := b.Client.RestrictChatMemberSend(chatID, msg.ReplyToMessage.From.ID, true); err == nil {
+					_ = b.Client.SendMessage(chatID, msgID, "تم فك الكتم عن العضو.", nil)
+				}
+			}
+			return
+		case ".لينك":
+			if link, err := b.Client.ExportChatInviteLink(chatID); err == nil && link != "" {
+				_ = b.Client.SendMessage(chatID, msgID, escHTML(link), nil)
+			}
+			return
+		}
+	}
+
 	switch cmd {
 	case "/start", "/menu", "/help", ".اوامر", ".أوامر", ".مساعدة":
 		_ = b.Client.SendMessage(chatID, msgID, mainMenuText(), mainMenuKeyboard())
 
+	// Section 01: Media & Pinterest
 	case "/pin", ".بينتريست", ".بحث":
 		if arg == "" {
 			_ = b.Client.SendMessage(chatID, msgID, "اكتب كلمة البحث بعد الأمر، مثال:\n<code>/pin anime 4</code>", nil)
@@ -304,7 +659,7 @@ func (b *Bot) handleMessage(msg *Message) {
 
 	case "/foryou", ".فوريو":
 		pins := pinterest.ForYouPinterest("all")
-		b.sendPinSliceAsAlbum(chatID, msgID, pins, 4, "مقترحات بينتريست")
+		b.sendPinSliceAsAlbum(chatID, msgID, pins, 4, "<b>[ مقترحات بينتريست ]</b>")
 
 	case "/dl", ".تحميل":
 		if arg == "" {
@@ -325,180 +680,250 @@ func (b *Bot) handleMessage(msg *Message) {
 			_ = b.Client.SendMessage(chatID, msgID, "فشل إرسال الفيديو: "+escHTML(err.Error()), nil)
 		}
 
-	case "/song", ".اغنية", ".أغنية":
-		if arg == "" {
-			_ = b.Client.SendMessage(chatID, msgID, "اكتب اسم الأغنية أو الرابط بعد الأمر.", nil)
-			return
-		}
-		target := arg
-		if !strings.HasPrefix(strings.ToLower(target), "http") {
-			target = "ytsearch1:" + target
-		}
-		filePath, _, _, _, cleanup, errMsg := commands.DownloadMediaCore(target, "audio", arg)
-		defer cleanup()
-		if errMsg != "" {
-			_ = b.Client.SendMessage(chatID, msgID, escHTML(errMsg), nil)
-			return
-		}
-		data, err := os.ReadFile(filePath)
-		if err != nil {
-			_ = b.Client.SendMessage(chatID, msgID, "تعذر قراءة الملف الصوتي.", nil)
-			return
-		}
-		if err := b.Client.SendAudioBytes(chatID, msgID, "audio.mp3", data, arg); err != nil {
-			_ = b.Client.SendMessage(chatID, msgID, "فشل إرسال الصوت: "+escHTML(err.Error()), nil)
-		}
-
-	case "/lyrics", ".ليركس", ".كلمات":
-		if arg == "" {
-			_ = b.Client.SendMessage(chatID, msgID, "اكتب اسم الأغنية بعد الأمر، مثال:\n<code>/lyrics bohemian rhapsody</code>", nil)
-			return
-		}
-		title, artist, album, lyrics, coverURL, err := commands.FetchLyricsClean(arg)
-		if err != nil {
-			_ = b.Client.SendMessage(chatID, msgID, escHTML(err.Error()), nil)
-			return
-		}
-		header := fmt.Sprintf("<b>[ %s — %s ]</b>\n━━━━━━━━━━━━━━━━━━━━━━", escHTML(title), escHTML(artist))
-		if album != "" {
-			header += "\nالألبوم: " + escHTML(album)
-		}
-		if coverURL != "" {
-			_ = b.Client.SendPhotoURL(chatID, msgID, coverURL, header)
-		} else {
-			_ = b.Client.SendMessage(chatID, msgID, header, nil)
-		}
-		for _, chunk := range splitMessageRunes(lyrics, 3600) {
-			_ = b.Client.SendMessage(chatID, 0, escHTML(chunk), nil)
-		}
-
-	case "/wiki", ".ويكيبيديا", ".ويكي", ".من هو", ".من هي":
-		if arg == "" {
-			_ = b.Client.SendMessage(chatID, msgID, "اكتب اسم الموضوع أو الشخصية بعد الأمر.", nil)
-			return
-		}
-		title, desc, extract, pageURL, thumbURL, err := commands.FetchWikiClean(arg)
-		if err != nil {
-			_ = b.Client.SendMessage(chatID, msgID, escHTML(err.Error()), nil)
-			return
-		}
-		body := fmt.Sprintf("<b>[ %s ]</b>\n━━━━━━━━━━━━━━━━━━━━━━\n", escHTML(title))
-		if desc != "" {
-			body += fmt.Sprintf("<i>%s</i>\n\n", escHTML(desc))
-		}
-		body += escHTML(extract)
-		if pageURL != "" {
-			body += "\n\nالرابط: " + escHTML(pageURL)
-		}
-		if thumbURL != "" && len(body) < 950 {
-			_ = b.Client.SendPhotoURL(chatID, msgID, thumbURL, body)
-		} else {
-			if thumbURL != "" {
-				_ = b.Client.SendPhotoURL(chatID, msgID, thumbURL, fmt.Sprintf("<b>[ %s ]</b>", escHTML(title)))
-			}
-			_ = b.Client.SendMessage(chatID, msgID, body, nil)
-		}
-
-	case "/weather", ".طقس":
-		if arg == "" {
-			_ = b.Client.SendMessage(chatID, msgID, "اكتب اسم المدينة، مثال: <code>/weather الرياض</code>", nil)
-			return
-		}
-		res, err := commands.FetchWeatherClean(arg)
-		if err != nil {
-			_ = b.Client.SendMessage(chatID, msgID, escHTML(err.Error()), nil)
-			return
-		}
-		_ = b.Client.SendMessage(chatID, msgID, escHTML(res), nil)
-
-	case "/prayer", ".مواعيد صلاة", ".مواعيد الصلاة":
-		if arg == "" {
-			arg = "Riyadh"
-		}
-		res, err := commands.FetchPrayerClean(arg)
-		if err != nil {
-			_ = b.Client.SendMessage(chatID, msgID, escHTML(err.Error()), nil)
-			return
-		}
-		_ = b.Client.SendMessage(chatID, msgID, escHTML(res), nil)
-
-	case "/quran", ".قران", ".قرآن":
-		_ = b.Client.SendMessage(chatID, msgID, "<b>[ القرآن الكريم — اختر الجزء ]</b>\n━━━━━━━━━━━━━━━━━━━━━━\nاختر أي جزء لتصفح السور أو تحميله بصيغة PDF:", quranJuzKeyboard(1))
-
-	case "/surah", ".سورة":
-		if arg == "" {
-			_ = b.Client.SendMessage(chatID, msgID, "اكتب اسم السورة أو رقمها، مثال: <code>/surah الكهف</code>", nil)
-			return
-		}
-		pdfBytes, fname, err := commands.BuildSurahPDFBytes(arg)
-		if err != nil {
-			_ = b.Client.SendMessage(chatID, msgID, escHTML(err.Error()), nil)
-			return
-		}
-		_ = b.Client.SendDocumentBytes(chatID, msgID, fname, pdfBytes, "")
-
-	case "/tafsir", ".تفسير":
-		res, err := commands.FetchTafsirClean(arg)
-		if err != nil {
-			_ = b.Client.SendMessage(chatID, msgID, escHTML(err.Error()), nil)
-			return
-		}
-		_ = b.Client.SendMessage(chatID, msgID, escHTML(res), nil)
-
-	case "/tts", ".فويس":
-		if arg == "" && msg.ReplyToMessage != nil {
-			arg = strings.TrimSpace(msg.ReplyToMessage.Text)
-		}
-		if arg == "" {
-			_ = b.Client.SendMessage(chatID, msgID, "اكتب النص بعد الأمر، مثال: <code>/tts السلام عليكم</code>", nil)
-			return
-		}
-		mp3Bytes, err := commands.SynthesizeTTSBytes(arg)
-		if err != nil {
-			_ = b.Client.SendMessage(chatID, msgID, escHTML(err.Error()), nil)
-			return
-		}
-		_ = b.Client.SendVoiceBytes(chatID, msgID, "voice.mp3", mp3Bytes)
-
-	case "/stt", ".نص", ".تفريغ":
+	case "/mp3", ".mp3":
 		mediaBytes, ok := b.extractReplyAudioOrVideo(msg)
 		if !ok {
-			_ = b.Client.SendMessage(chatID, msgID, "يرجى الرد على رسالة صوتية أو فيديو باستخدام <code>/stt</code>", nil)
+			_ = b.Client.SendMessage(chatID, msgID, "يرجى الرد على فيديو بالأمر <code>.mp3</code>", nil)
 			return
 		}
-		txt, err := commands.TranscribeMediaBytes(mediaBytes, "ar")
+		mp3Bytes, err := commands.ExtractMP3FromVideoBytes(mediaBytes)
 		if err != nil {
 			_ = b.Client.SendMessage(chatID, msgID, escHTML(err.Error()), nil)
 			return
 		}
-		_ = b.Client.SendMessage(chatID, msgID, escHTML(txt), nil)
+		_ = b.Client.SendAudioBytes(chatID, msgID, "audio.mp3", mp3Bytes, "Audio")
 
-	case "/tr", ".ترجم":
-		targetLang := "ar"
-		textToTrans := arg
-		if fields := strings.Fields(arg); len(fields) >= 2 && len(fields[0]) <= 3 {
-			targetLang = strings.ToLower(fields[0])
-			textToTrans = strings.TrimSpace(arg[len(fields[0]):])
-		} else if textToTrans == "" && msg.ReplyToMessage != nil {
-			textToTrans = strings.TrimSpace(msg.ReplyToMessage.Text)
-		}
-		if textToTrans == "" {
-			_ = b.Client.SendMessage(chatID, msgID, "اكتب النص أو رد على رسالة لترجمتها.", nil)
+	// Section 02: Manga, Manhwa, Books, Novels
+	case "/manga", "/manhwa", ".مانجا", ".مانهاوا", ".مانهوا":
+		if arg == "" {
+			_ = b.Client.SendMessage(chatID, msgID, "اكتب اسم المانجا أو المانهوا بعد الأمر، مثال:\n<code>/manga solo leveling</code>", nil)
 			return
 		}
-		translated, err := commands.TranslateText(textToTrans, targetLang)
+		items, err := commands.SearchMangaListClean(arg)
 		if err != nil {
-			_ = b.Client.SendMessage(chatID, msgID, "فشلت الترجمة: "+escHTML(err.Error()), nil)
+			_ = b.Client.SendMessage(chatID, msgID, escHTML(err.Error()), nil)
 			return
 		}
-		_ = b.Client.SendMessage(chatID, msgID, escHTML(translated), nil)
+		sid := strconv.FormatInt(time.Now().UnixNano(), 36)
+		b.mu.Lock()
+		b.mangaSess[sid] = &tgMangaSession{Results: items}
+		b.mu.Unlock()
+		var rows [][]InlineKeyboardButton
+		for i, it := range items {
+			lbl := it.Title
+			if it.Year > 0 {
+				lbl = fmt.Sprintf("%s (%d)", lbl, it.Year)
+			}
+			rows = append(rows, []InlineKeyboardButton{{
+				Text:         lbl,
+				CallbackData: fmt.Sprintf("manga:pick:%s:%d", sid, i),
+			}})
+		}
+		_ = b.Client.SendMessage(chatID, msgID, fmt.Sprintf("<b>[ نتائج المانجا / المانهوا — %s ]</b>\n━━━━━━━━━━━━━━━━━━━━━━\nاختر العمل لعرض فصوله:", escHTML(arg)), &InlineKeyboardMarkup{InlineKeyboard: rows})
 
+	case "/book", "/novel", ".كتاب", ".رواية":
+		if arg == "" {
+			_ = b.Client.SendMessage(chatID, msgID, "اكتب اسم الكتاب أو الرواية بعد الأمر، مثال:\n<code>/book أرض زيكولا</code>", nil)
+			return
+		}
+		items, err := commands.SearchNovelsListClean(arg)
+		if err != nil {
+			_ = b.Client.SendMessage(chatID, msgID, escHTML(err.Error()), nil)
+			return
+		}
+		sid := strconv.FormatInt(time.Now().UnixNano(), 36)
+		b.mu.Lock()
+		b.novelSess[sid] = &tgNovelSession{Results: items}
+		b.mu.Unlock()
+		var rows [][]InlineKeyboardButton
+		for i, it := range items {
+			lbl := it.Title
+			if it.Creator != "" && strings.ToLower(it.Creator) != "unknown" {
+				lbl = fmt.Sprintf("%s — %s", lbl, it.Creator)
+			}
+			if len([]rune(lbl)) > 55 {
+				lbl = string([]rune(lbl)[:55]) + "..."
+			}
+			rows = append(rows, []InlineKeyboardButton{{
+				Text:         lbl,
+				CallbackData: fmt.Sprintf("novel:pick:%s:%d", sid, i),
+			}})
+		}
+		_ = b.Client.SendMessage(chatID, msgID, fmt.Sprintf("<b>[ الكتب والروايات PDF — %s ]</b>\n━━━━━━━━━━━━━━━━━━━━━━\nاختر الكتاب لتحميله:", escHTML(arg)), &InlineKeyboardMarkup{InlineKeyboard: rows})
+
+	// Section 03: Stickers, Packs, Effects, Fonts
+	case "/sticker", ".ملصق":
+		imgBytes, _, ok := b.extractPhotoBytes(msg)
+		if !ok {
+			_ = b.Client.SendMessage(chatID, msgID, "أرسل صورة أو رد على صورة بالأمر <code>.ملصق</code>", nil)
+			return
+		}
+		webpData, err := stickers.GenerateSticker(imgBytes, false, "BAYMAX", "Telegram")
+		if err != nil {
+			_ = b.Client.SendMessage(chatID, msgID, "تعذر تحويل الصورة إلى ملصق.", nil)
+			return
+		}
+		_ = b.Client.SendStickerBytes(chatID, msgID, webpData)
+
+	case "/circlesticker", ".ملصق دائري", ".دائري":
+		imgBytes, _, ok := b.extractPhotoBytes(msg)
+		if !ok {
+			_ = b.Client.SendMessage(chatID, msgID, "رد على صورة بالأمر <code>.ملصق دائري</code>", nil)
+			return
+		}
+		webpData, err := commands.CircleStickerBytes(imgBytes)
+		if err != nil {
+			_ = b.Client.SendMessage(chatID, msgID, "تعذر صنع الملصق الدائري.", nil)
+			return
+		}
+		_ = b.Client.SendStickerBytes(chatID, msgID, webpData)
+
+	case "/nobgsticker", ".ملصق شفاف", ".تفريغ":
+		imgBytes, _, ok := b.extractPhotoBytes(msg)
+		if !ok {
+			_ = b.Client.SendMessage(chatID, msgID, "رد على صورة بالأمر <code>.ملصق شفاف</code>", nil)
+			return
+		}
+		webpData, err := commands.TransparentBGStickerBytes(imgBytes)
+		if err != nil {
+			_ = b.Client.SendMessage(chatID, msgID, "تعذر إزالة الخلفية.", nil)
+			return
+		}
+		_ = b.Client.SendStickerBytes(chatID, msgID, webpData)
+
+	case "/toimg", ".لصورة":
+		imgBytes, _, ok := b.extractPhotoBytes(msg)
+		if !ok {
+			_ = b.Client.SendMessage(chatID, msgID, "رد على ملصق بالأمر <code>.لصورة</code>", nil)
+			return
+		}
+		pngBytes, err := commands.StickerToPNGBytes(imgBytes)
+		if err != nil {
+			_ = b.Client.SendMessage(chatID, msgID, "تعذر تحويل الملصق إلى صورة.", nil)
+			return
+		}
+		_ = b.Client.SendPhotoBytes(chatID, msgID, "sticker.png", pngBytes, "")
+
+	case "/newpack", ".عمل حزمة", ".صنع حزمة":
+		if msg.From == nil {
+			return
+		}
+		botUser := b.ensureUsername()
+		if botUser == "" {
+			_ = b.Client.SendMessage(chatID, msgID, "تعذر تحديد معرف البوت لإنشاء حزمة رسمية.", nil)
+			return
+		}
+		title := strings.TrimSpace(arg)
+		if title == "" {
+			title = "Baymax Pack"
+		}
+		setName := fmt.Sprintf("pack_%d_%s_by_%s", msg.From.ID, strconv.FormatInt(time.Now().Unix()%100000, 10), botUser)
+		b.mu.Lock()
+		b.packSess[msg.From.ID] = &tgStickerPackSession{SetName: setName, Title: title}
+		b.mu.Unlock()
+		_ = b.Client.SendMessage(chatID, msgID, fmt.Sprintf("<b>[ بدء حزمة ملصقات جديدة ]</b>\n━━━━━━━━━━━━━━━━━━━━━━\nالاسم: <b>%s</b>\n\nأرسل الآن الصور أو الملصقات لإضافتها مباشرة للحزمة، وعند الانتهاء اكتب <code>.انهاء الحزمة</code>.", escHTML(title)), nil)
+
+	case "/finishpack", ".انهاء الحزمة":
+		if msg.From == nil {
+			return
+		}
+		b.mu.Lock()
+		ps := b.packSess[msg.From.ID]
+		delete(b.packSess, msg.From.ID)
+		b.mu.Unlock()
+		if ps == nil || !ps.Created {
+			_ = b.Client.SendMessage(chatID, msgID, "لم يتم إضافة أي ملصق للحزمة بعد.", nil)
+			return
+		}
+		mk := &InlineKeyboardMarkup{InlineKeyboard: [][]InlineKeyboardButton{
+			{{Text: "إضافة الحزمة لحسابك", URL: "https://t.me/addstickers/" + ps.SetName}},
+		}}
+		_ = b.Client.SendMessage(chatID, msgID, fmt.Sprintf("<b>[ اكتملت حزمة الملصقات ]</b>\n━━━━━━━━━━━━━━━━━━━━━━\nالاسم: <b>%s</b>\nعدد الملصقات: %d", escHTML(ps.Title), ps.Count), mk)
+
+	case ".الغاء الحزمة", ".إلغاء الحزمة":
+		if msg.From != nil {
+			b.mu.Lock()
+			delete(b.packSess, msg.From.ID)
+			b.mu.Unlock()
+		}
+		_ = b.Client.SendMessage(chatID, msgID, "تم إلغاء إنشاء الحزمة.", nil)
+
+	case "/steal", ".زرف", ".سرقة":
+		imgBytes, _, ok := b.extractPhotoBytes(msg)
+		if !ok {
+			_ = b.Client.SendMessage(chatID, msgID, "رد على ملصق أو صورة بالأمر <code>.زرف</code>", nil)
+			return
+		}
+		if msg.From != nil {
+			b.mu.RLock()
+			ps := b.packSess[msg.From.ID]
+			b.mu.RUnlock()
+			if ps != nil {
+				b.addRawToUserPack(chatID, msgID, msg.From.ID, imgBytes, ps)
+				return
+			}
+		}
+		webpData, err := stickers.GenerateSticker(imgBytes, false, "BAYMAX", "Steal")
+		if err != nil {
+			_ = b.Client.SendMessage(chatID, msgID, "تعذر سحب الملصق.", nil)
+			return
+		}
+		_ = b.Client.SendStickerBytes(chatID, msgID, webpData)
+
+	case "/pixel", ".بيكسل ارت", ".بيكسل آرت", ".بيكسل":
+		imgBytes, _, ok := b.extractPhotoBytes(msg)
+		if !ok {
+			_ = b.Client.SendMessage(chatID, msgID, "يرجى الرد على صورة بالأمر <code>.بيكسل ارت</code>", nil)
+			return
+		}
+		grid := 48
+		if n, err := strconv.Atoi(strings.TrimSpace(arg)); err == nil && n >= 16 && n <= 160 {
+			grid = n
+		}
+		outBytes, err := commands.ApplyPixelArtBytes(imgBytes, grid)
+		if err != nil {
+			_ = b.Client.SendMessage(chatID, msgID, "تعذر معالجة الصورة.", nil)
+			return
+		}
+		_ = b.Client.SendPhotoBytes(chatID, msgID, "pixel.png", outBytes, "")
+
+	case "/sketch", ".سكيتش":
+		imgBytes, _, ok := b.extractPhotoBytes(msg)
+		if !ok {
+			_ = b.Client.SendMessage(chatID, msgID, "يرجى الرد على صورة بالأمر <code>.سكيتش</code>", nil)
+			return
+		}
+		outBytes, err := commands.ApplyPencilSketchBytes(imgBytes)
+		if err != nil {
+			_ = b.Client.SendMessage(chatID, msgID, "تعذر معالجة الصورة.", nil)
+			return
+		}
+		_ = b.Client.SendPhotoBytes(chatID, msgID, "sketch.jpg", outBytes, "")
+
+	case "/fonts", ".قائمة الخطوط", ".الخطوط":
+		_ = b.Client.SendMessage(chatID, msgID, escHTML(commands.FormatFontListClean()), nil)
+
+	case "/font", ".خط":
+		fields := strings.Fields(arg)
+		if len(fields) < 2 {
+			_ = b.Client.SendMessage(chatID, msgID, "اكتب رقم الخط ثم النص، مثال: <code>.خط 1 Hello</code>", nil)
+			return
+		}
+		idx, _ := strconv.Atoi(fields[0])
+		styled, err := commands.ApplyFontClean(idx, strings.TrimSpace(arg[len(fields[0]):]))
+		if err != nil {
+			_ = b.Client.SendMessage(chatID, msgID, escHTML(err.Error()), nil)
+			return
+		}
+		_ = b.Client.SendMessage(chatID, msgID, escHTML(styled), nil)
+
+	// Section 04: Links & QR
 	case "/qr", ".qr":
 		if arg == "" && msg.ReplyToMessage != nil {
 			arg = strings.TrimSpace(msg.ReplyToMessage.Text)
 		}
 		if arg == "" {
-			_ = b.Client.SendMessage(chatID, msgID, "اكتب النص أو الرابط بعد <code>/qr</code>", nil)
+			_ = b.Client.SendMessage(chatID, msgID, "اكتب النص أو الرابط بعد <code>.qr</code>", nil)
 			return
 		}
 		pngBytes, err := commands.EncodeQRBytes(arg)
@@ -524,7 +949,7 @@ func (b *Bot) handleMessage(msg *Message) {
 	case "/short", ".اختصار":
 		u := extractTelegramURL(arg, msg)
 		if u == "" {
-			_ = b.Client.SendMessage(chatID, msgID, "أرسل الرابط بعد <code>/short</code> أو رد على رسالة فيها رابط.", nil)
+			_ = b.Client.SendMessage(chatID, msgID, "أرسل الرابط بعد <code>.اختصار</code> أو رد على رسالة فيها رابط.", nil)
 			return
 		}
 		short, err := commands.ShortenURLClean(u)
@@ -537,193 +962,253 @@ func (b *Bot) handleMessage(msg *Message) {
 	case "/unshort", ".فك اختصار":
 		u := extractTelegramURL(arg, msg)
 		if u == "" {
-			_ = b.Client.SendMessage(chatID, msgID, "أرسل الرابط بعد <code>/unshort</code> أو رد على رسالة فيها رابط.", nil)
+			_ = b.Client.SendMessage(chatID, msgID, "أرسل الرابط بعد <code>.فك اختصار</code> أو رد على رسالة فيها رابط.", nil)
 			return
 		}
 		_ = b.Client.SendMessage(chatID, msgID, escHTML(commands.InspectURLClean(u, false)), nil)
 
-	case "/check", ".فحص رابط":
+	case "/check", ".فحص رابط", ".فحص":
 		u := extractTelegramURL(arg, msg)
 		if u == "" {
-			_ = b.Client.SendMessage(chatID, msgID, "أرسل الرابط بعد <code>/check</code> أو رد على رسالة فيها رابط.", nil)
+			_ = b.Client.SendMessage(chatID, msgID, "أرسل الرابط بعد <code>.فحص</code> أو رد على رسالة فيها رابط.", nil)
 			return
 		}
 		_ = b.Client.SendMessage(chatID, msgID, escHTML(commands.InspectURLClean(u, true)), nil)
 
-	case "/sticker", ".ملصق":
-		imgBytes, _, ok := b.extractPhotoBytes(msg)
-		if !ok {
-			_ = b.Client.SendMessage(chatID, msgID, "أرسل صورة أو رد على صورة بالأمر <code>/sticker</code>", nil)
-			return
-		}
-		webpData, err := stickers.GenerateSticker(imgBytes, false, "BAYMAX", "Telegram")
+	// Section 05: Games (Akinator)
+	case "/akinator", ".اكيناتور", ".أكيناتور", ".مارد", ".المارد":
+		state, err := commands.StartAkinatorClean()
 		if err != nil {
-			_ = b.Client.SendMessage(chatID, msgID, "تعذر تحويل الصورة إلى ملصق.", nil)
+			_ = b.Client.SendMessage(chatID, msgID, escHTML(err.Error()), nil)
 			return
 		}
-		_ = b.Client.SendStickerBytes(chatID, msgID, webpData)
+		b.mu.Lock()
+		b.akiSessions[strconv.FormatInt(chatID, 10)] = state
+		b.mu.Unlock()
+		txt := fmt.Sprintf("<b>[ أكيناتور — السؤال %d ]</b>\n━━━━━━━━━━━━━━━━━━━━━━\n%s", state.Step, escHTML(state.Question))
+		_ = b.Client.SendMessage(chatID, msgID, txt, akiQuestionKeyboard(false))
 
-	case "/pixel", ".بيكسل ارت", ".بيكسل آرت", ".بيكسل":
-		imgBytes, _, ok := b.extractPhotoBytes(msg)
-		if !ok {
-			_ = b.Client.SendMessage(chatID, msgID, "يرجى الرد على صورة بالأمر <code>/pixel</code>", nil)
+	// Section 06: Religious (Quran, Tafsir, Asma, Hadith, Prayer — NO Seerah)
+	case "/quran", ".قران", ".قرآن":
+		_ = b.Client.SendMessage(chatID, msgID, "<b>[ القرآن الكريم — اختر الجزء ]</b>\n━━━━━━━━━━━━━━━━━━━━━━\nاختر أي جزء لتصفح السور أو تحميله بصيغة PDF:", quranJuzKeyboard(1))
+
+	case "/surah", ".سورة":
+		if arg == "" {
+			_ = b.Client.SendMessage(chatID, msgID, "اكتب اسم السورة أو رقمها، مثال: <code>.سورة الكهف</code>", nil)
 			return
 		}
-		grid := 48
-		if n, err := strconv.Atoi(strings.TrimSpace(arg)); err == nil && n >= 16 && n <= 160 {
-			grid = n
-		}
-		outBytes, err := commands.ApplyPixelArtBytes(imgBytes, grid)
+		pdfBytes, fname, err := commands.BuildSurahPDFBytes(arg)
 		if err != nil {
-			_ = b.Client.SendMessage(chatID, msgID, "تعذر معالجة الصورة.", nil)
+			_ = b.Client.SendMessage(chatID, msgID, escHTML(err.Error()), nil)
 			return
 		}
-		_ = b.Client.SendPhotoBytes(chatID, msgID, "pixel.png", outBytes, "")
+		_ = b.Client.SendDocumentBytes(chatID, msgID, fname, pdfBytes, "")
 
-	case "/sketch", ".سكيتش":
-		imgBytes, _, ok := b.extractPhotoBytes(msg)
-		if !ok {
-			_ = b.Client.SendMessage(chatID, msgID, "يرجى الرد على صورة بالأمر <code>/sketch</code>", nil)
-			return
-		}
-		outBytes, err := commands.ApplyPencilSketchBytes(imgBytes)
+	case "/tafsir", ".تفسير":
+		res, err := commands.FetchTafsirClean(arg)
 		if err != nil {
-			_ = b.Client.SendMessage(chatID, msgID, "تعذر معالجة الصورة.", nil)
+			_ = b.Client.SendMessage(chatID, msgID, escHTML(err.Error()), nil)
 			return
 		}
-		_ = b.Client.SendPhotoBytes(chatID, msgID, "sketch.jpg", outBytes, "")
-
-	case "/whoanime", ".اسم انمي", ".اسم الانمي":
-		imgBytes, fname, ok := b.extractPhotoBytes(msg)
-		if !ok {
-			_ = b.Client.SendMessage(chatID, msgID, "يرجى الرد على لقطة أنمي بالأمر <code>/whoanime</code>", nil)
-			return
-		}
-		res := commands.IdentifyAnimeFromBytes(imgBytes, fname)
-		_ = b.Client.SendMessage(chatID, msgID, escHTML(res), nil)
-
-	case "/shazam", ".اسم الاغنية", ".اسم الأغنية", ".شازام":
-		mediaBytes, ok := b.extractReplyAudioOrVideo(msg)
-		if !ok {
-			_ = b.Client.SendMessage(chatID, msgID, "يرجى الرد على صوت أو فيديو بالأمر <code>/shazam</code>", nil)
-			return
-		}
-		res := commands.IdentifySongFromBytes(mediaBytes)
-		_ = b.Client.SendMessage(chatID, msgID, escHTML(res), nil)
-
-	case "/whomanga", ".اسم مانجا", ".اسم المانجا":
-		imgBytes, fname, ok := b.extractPhotoBytes(msg)
-		if !ok {
-			_ = b.Client.SendMessage(chatID, msgID, "يرجى الرد على صفحة مانجا بالأمر <code>/whomanga</code>", nil)
-			return
-		}
-		res := commands.IdentifyMangaFromBytes(imgBytes, fname)
 		_ = b.Client.SendMessage(chatID, msgID, escHTML(res), nil)
 
 	case "/asma", ".اسماء الله", ".أسماء الله":
 		_ = b.Client.SendMessage(chatID, msgID, escHTML(commands.FetchAsmaAlHusnaClean()), nil)
 
-	case "/seerah", ".سيرة", ".السيرة":
-		res, err := commands.FetchSeerahClean(arg)
+	case "/hadith", ".حديث", ".قائمة الاحاديث":
+		if cmd == ".قائمة الاحاديث" {
+			cats := commands.GetHadithCategoriesClean()
+			var rows [][]InlineKeyboardButton
+			var row []InlineKeyboardButton
+			for i, c := range cats {
+				if i >= 12 {
+					break
+				}
+				lbl := c.Title
+				if len([]rune(lbl)) > 24 {
+					lbl = string([]rune(lbl)[:24]) + "..."
+				}
+				row = append(row, InlineKeyboardButton{Text: lbl, CallbackData: "hadith:cat:" + strconv.Itoa(c.Index)})
+				if len(row) == 2 {
+					rows = append(rows, row)
+					row = nil
+				}
+			}
+			if len(row) > 0 {
+				rows = append(rows, row)
+			}
+			rows = append(rows, []InlineKeyboardButton{{Text: "حديث عشوائي", CallbackData: "hadith:rand"}})
+			_ = b.Client.SendMessage(chatID, msgID, "<b>[ أقسام الأحاديث الشريفة ]</b>\n━━━━━━━━━━━━━━━━━━━━━━\nاختر القسم لعرض حديث مع الشرح:", &InlineKeyboardMarkup{InlineKeyboard: rows})
+			return
+		}
+		idx, _ := strconv.Atoi(strings.TrimSpace(arg))
+		hText, err := commands.FetchHadithClean(idx)
 		if err != nil {
 			_ = b.Client.SendMessage(chatID, msgID, escHTML(err.Error()), nil)
 			return
 		}
-		_ = b.Client.SendMessage(chatID, msgID, escHTML(res), nil)
+		mk := backToMenuKeyboard([]InlineKeyboardButton{{Text: "حديث آخر", CallbackData: "hadith:rand"}})
+		_ = b.Client.SendMessage(chatID, msgID, escHTML(hText), mk)
 
-	case "/time", ".توقيت":
+	case "/prayer", ".مواعيد صلاة", ".مواعيد الصلاة":
 		if arg == "" {
 			arg = "Riyadh"
 		}
-		res, err := commands.FetchCurrentTimeClean(arg)
+		res, err := commands.FetchPrayerClean(arg)
 		if err != nil {
 			_ = b.Client.SendMessage(chatID, msgID, escHTML(err.Error()), nil)
 			return
 		}
 		_ = b.Client.SendMessage(chatID, msgID, escHTML(res), nil)
 
-	case "/fonts", ".قائمة الخطوط", ".الخطوط":
-		_ = b.Client.SendMessage(chatID, msgID, escHTML(commands.FormatFontListClean()), nil)
-
-	case "/font", ".خط":
-		fields := strings.Fields(arg)
-		if len(fields) < 2 {
-			_ = b.Client.SendMessage(chatID, msgID, "اكتب رقم الخط ثم النص، مثال: <code>/font 1 Hello</code>", nil)
+	// Section 07: Dedicated Special Tools (Wikipedia Upgraded, Weather, TempMail)
+	case "/wiki", ".ويكيبيديا", ".ويكي", ".من هو", ".من هي":
+		if arg == "" {
+			_ = b.Client.SendMessage(chatID, msgID, "اكتب اسم الموضوع أو الشخصية بعد الأمر، مثال:\n<code>.ويكيبيديا ابن سينا</code>", nil)
 			return
 		}
-		idx, _ := strconv.Atoi(fields[0])
-		styled, err := commands.ApplyFontClean(idx, strings.TrimSpace(arg[len(fields[0]):]))
+		res, err := commands.FetchWikiRich(arg, "", "")
 		if err != nil {
 			_ = b.Client.SendMessage(chatID, msgID, escHTML(err.Error()), nil)
 			return
 		}
-		_ = b.Client.SendMessage(chatID, msgID, escHTML(styled), nil)
+		b.sendWikiRichMessage(chatID, msgID, res)
 
-	case "/mp3", ".mp3":
-		mediaBytes, ok := b.extractReplyAudioOrVideo(msg)
-		if !ok {
-			_ = b.Client.SendMessage(chatID, msgID, "يرجى الرد على فيديو بالأمر <code>/mp3</code>", nil)
+	case "/weather", ".طقس":
+		if arg == "" {
+			_ = b.Client.SendMessage(chatID, msgID, "اكتب اسم المدينة، مثال: <code>.طقس الرياض</code>", nil)
 			return
 		}
-		mp3Bytes, err := commands.ExtractMP3FromVideoBytes(mediaBytes)
+		res, err := commands.FetchWeatherClean(arg)
 		if err != nil {
 			_ = b.Client.SendMessage(chatID, msgID, escHTML(err.Error()), nil)
 			return
 		}
-		_ = b.Client.SendAudioBytes(chatID, msgID, "extracted.mp3", mp3Bytes, "Extracted Audio")
-
-	case "/mutevid", ".كتم", ".عزل":
-		mediaBytes, ok := b.extractReplyAudioOrVideo(msg)
-		if !ok {
-			_ = b.Client.SendMessage(chatID, msgID, "يرجى الرد على فيديو بالأمر <code>/mutevid</code>", nil)
-			return
-		}
-		mutedBytes, err := commands.MuteVideoBytes(mediaBytes)
-		if err != nil {
-			_ = b.Client.SendMessage(chatID, msgID, escHTML(err.Error()), nil)
-			return
-		}
-		tmpOut := fmt.Sprintf("/tmp/tg_muted_%d.mp4", time.Now().UnixNano())
-		if wErr := os.WriteFile(tmpOut, mutedBytes, 0644); wErr == nil {
-			defer os.Remove(tmpOut)
-			_ = b.Client.SendVideoFile(chatID, msgID, tmpOut, "")
-		}
-
-	case "/karaoke", ".كاريوكي", "/acapella", ".اكابيلا", ".أكابيلا":
-		mediaBytes, ok := b.extractReplyAudioOrVideo(msg)
-		if !ok {
-			_ = b.Client.SendMessage(chatID, msgID, "يرجى الرد على صوت أو فيديو بالأمر <code>/karaoke</code> أو <code>/acapella</code>", nil)
-			return
-		}
-		vocalsOnly := cmd == "/acapella" || cmd == ".اكابيلا" || cmd == ".أكابيلا"
-		outBytes, err := commands.SeparateKaraokeBytes(mediaBytes, vocalsOnly)
-		if err != nil {
-			_ = b.Client.SendMessage(chatID, msgID, escHTML(err.Error()), nil)
-			return
-		}
-		_ = b.Client.SendAudioBytes(chatID, msgID, "audio.mp3", outBytes, "Processed Audio")
-
-	case "/pdf", ".pdf":
-		imgBytes, _, ok := b.extractPhotoBytes(msg)
-		if !ok {
-			_ = b.Client.SendMessage(chatID, msgID, "يرجى إرسال صورة أو الرد على صورة بالأمر <code>/pdf</code>", nil)
-			return
-		}
-		pdfBytes, err := commands.ImageBytesToPDF(imgBytes)
-		if err != nil {
-			_ = b.Client.SendMessage(chatID, msgID, escHTML(err.Error()), nil)
-			return
-		}
-		_ = b.Client.SendDocumentBytes(chatID, msgID, "image.pdf", pdfBytes, "")
+		_ = b.Client.SendMessage(chatID, msgID, escHTML(res), nil)
 
 	case "/tempmail", ".ايميل", ".إيميل":
-		addr, _, err := commands.CreateTempMailClean()
+		addr, token, err := commands.CreateTempMailClean()
 		if err != nil {
 			_ = b.Client.SendMessage(chatID, msgID, escHTML(err.Error()), nil)
 			return
 		}
-		_ = b.Client.SendMessage(chatID, msgID, fmt.Sprintf("<b>[ البريد المؤقت ]</b>\n━━━━━━━━━━━━━━━━━━━━━━\n<code>%s</code>", escHTML(addr)), nil)
+		mid := strconv.FormatInt(time.Now().UnixNano(), 36)
+		b.mu.Lock()
+		b.mailSess[mid] = tgTempMailSession{Address: addr, Token: token}
+		b.mu.Unlock()
+		mk := &InlineKeyboardMarkup{InlineKeyboard: [][]InlineKeyboardButton{
+			{{Text: "تحديث صندوق الوارد", CallbackData: "tempmail:check:" + mid}},
+		}}
+		_ = b.Client.SendMessage(chatID, msgID, fmt.Sprintf("<b>[ البريد المؤقت ]</b>\n━━━━━━━━━━━━━━━━━━━━━━\n<code>%s</code>\n\nاضغط تحديث لقراءة الرسائل وأكواد التفعيل الواردة.", escHTML(addr)), mk)
 	}
+}
+
+func (b *Bot) addMediaToUserPack(msg *Message, ps *tgStickerPackSession) {
+	imgBytes, _, ok := b.extractPhotoBytes(msg)
+	if !ok {
+		return
+	}
+	b.addRawToUserPack(msg.Chat.ID, msg.MessageID, msg.From.ID, imgBytes, ps)
+}
+
+func (b *Bot) addRawToUserPack(chatID, msgID, userID int64, raw []byte, ps *tgStickerPackSession) {
+	png512, err := commands.StickerPackPNG512(raw)
+	if err != nil {
+		_ = b.Client.SendMessage(chatID, msgID, "تعذر تحويل الصورة لتنسيق حزمة تليجرام.", nil)
+		return
+	}
+	b.mu.Lock()
+	alreadyCreated := ps.Created
+	b.mu.Unlock()
+
+	if !alreadyCreated {
+		err = b.Client.CreateNewStickerSet(userID, ps.SetName, ps.Title, png512)
+	} else {
+		err = b.Client.AddStickerToSet(userID, ps.SetName, png512)
+	}
+	if err != nil {
+		_ = b.Client.SendMessage(chatID, msgID, "فشل إضافة الملصق للحزمة: "+escHTML(err.Error()), nil)
+		return
+	}
+	b.mu.Lock()
+	ps.Created = true
+	ps.Count++
+	cnt := ps.Count
+	b.mu.Unlock()
+	mk := &InlineKeyboardMarkup{InlineKeyboard: [][]InlineKeyboardButton{
+		{{Text: "فتح الحزمة وإضافتها", URL: "https://t.me/addstickers/" + ps.SetName}},
+	}}
+	_ = b.Client.SendMessage(chatID, msgID, fmt.Sprintf("تمت إضافة الملصق رقم %d إلى الحزمة <b>%s</b>.", cnt, escHTML(ps.Title)), mk)
+}
+
+func (b *Bot) sendWikiRichMessage(chatID, msgID int64, res *commands.WikiRichResult) {
+	if res.ThumbURL != "" {
+		_ = b.Client.SendPhotoURL(chatID, msgID, res.ThumbURL, fmt.Sprintf("<b>[ %s ]</b>", escHTML(res.Title)))
+	}
+	body := fmt.Sprintf("<b>[ %s ]</b>\n━━━━━━━━━━━━━━━━━━━━━━\n%s", escHTML(res.Title), escHTML(res.Extract))
+	if res.PageURL != "" {
+		body += "\n\nالرابط: " + escHTML(res.PageURL)
+	}
+	var rows [][]InlineKeyboardButton
+	for i, alt := range res.Alternatives {
+		if i >= 3 {
+			break
+		}
+		wid := strconv.FormatInt(time.Now().UnixNano()+int64(i), 36)
+		b.mu.Lock()
+		b.wikiAlts[wid] = tgWikiAltEntry{Title: alt.Title, Lang: alt.Lang}
+		b.mu.Unlock()
+		rows = append(rows, []InlineKeyboardButton{{
+			Text:         alt.Title,
+			CallbackData: "wiki:alt:" + wid,
+		}})
+	}
+	var mk *InlineKeyboardMarkup
+	if len(rows) > 0 {
+		mk = &InlineKeyboardMarkup{InlineKeyboard: rows}
+	}
+	_ = b.Client.SendMessage(chatID, msgID, body, mk)
+}
+
+func buildMangaChapterKeyboard(sid string, chapters []commands.MangaChapterCandidate, page int) *InlineKeyboardMarkup {
+	const perPage = 8
+	start := page * perPage
+	if start >= len(chapters) {
+		start = 0
+		page = 0
+	}
+	end := start + perPage
+	if end > len(chapters) {
+		end = len(chapters)
+	}
+	var rows [][]InlineKeyboardButton
+	var row []InlineKeyboardButton
+	for i := start; i < end; i++ {
+		c := chapters[i]
+		lbl := fmt.Sprintf("Ch %s [%s]", c.Chapter, strings.ToUpper(c.Lang))
+		row = append(row, InlineKeyboardButton{
+			Text:         lbl,
+			CallbackData: fmt.Sprintf("manga:ch:%s:%d", sid, i),
+		})
+		if len(row) == 2 {
+			rows = append(rows, row)
+			row = nil
+		}
+	}
+	if len(row) > 0 {
+		rows = append(rows, row)
+	}
+	var nav []InlineKeyboardButton
+	if page > 0 {
+		nav = append(nav, InlineKeyboardButton{Text: "السابق", CallbackData: fmt.Sprintf("manga:page:%s:%d", sid, page-1)})
+	}
+	if end < len(chapters) {
+		nav = append(nav, InlineKeyboardButton{Text: "التالي", CallbackData: fmt.Sprintf("manga:page:%s:%d", sid, page+1)})
+	}
+	if len(nav) > 0 {
+		rows = append(rows, nav)
+	}
+	return &InlineKeyboardMarkup{InlineKeyboard: rows}
 }
 
 func (b *Bot) sendPinterestCategory(chatID, replyToID int64, query, aspect string, count int) {
@@ -763,7 +1248,7 @@ func (b *Bot) sendPinterestCategory(chatID, replyToID int64, query, aspect strin
 		}
 		return
 	}
-	b.sendPinSliceAsAlbum(chatID, replyToID, pins, count, fmt.Sprintf("[ بينتريست — %s ]", escHTML(query)))
+	b.sendPinSliceAsAlbum(chatID, replyToID, pins, count, fmt.Sprintf("<b>[ بينتريست — %s ]</b>", escHTML(query)))
 }
 
 func (b *Bot) sendMatchingAlbums(chatID, replyToID int64, query string, peopleCount, setCount int) {
@@ -783,7 +1268,6 @@ func (b *Bot) sendMatchingAlbums(chatID, replyToID int64, query string, peopleCo
 		return
 	}
 
-	// Group slides by PinID so each matching set is delivered as one clean album
 	type albumGroup struct {
 		pinID string
 		urls  []string
@@ -808,12 +1292,7 @@ func (b *Bot) sendMatchingAlbums(chatID, replyToID int64, query string, peopleCo
 
 	sentAlbums := 0
 	for i, g := range groups {
-		var imgs [][]byte
-		for _, u := range g.urls {
-			if data, err := pinterest.DownloadImage(u); err == nil && len(data) > 100 {
-				imgs = append(imgs, data)
-			}
-		}
+		imgs := downloadURLsConcurrently(g.urls, len(g.urls))
 		if len(imgs) >= 2 {
 			caption := fmt.Sprintf("<b>[ تطقيم %d — %d أشخاص ]</b>", i+1, len(imgs))
 			if err := b.Client.SendMediaGroupBytes(chatID, replyToID, imgs, caption); err == nil {
@@ -827,15 +1306,14 @@ func (b *Bot) sendMatchingAlbums(chatID, replyToID int64, query string, peopleCo
 }
 
 func (b *Bot) sendPinSliceAsAlbum(chatID, replyToID int64, pins []pinterest.PinResult, count int, caption string) {
-	var imgs [][]byte
+	var urls []string
 	for _, p := range pins {
-		if len(imgs) >= count || len(imgs) >= 10 {
+		if len(urls) >= count || len(urls) >= 10 {
 			break
 		}
-		if data, err := pinterest.DownloadImage(p.URL); err == nil && len(data) > 100 {
-			imgs = append(imgs, data)
-		}
+		urls = append(urls, p.URL)
 	}
+	imgs := downloadURLsConcurrently(urls, 10)
 	if len(imgs) == 0 {
 		_ = b.Client.SendMessage(chatID, replyToID, "تعذر تحميل الصور.", nil)
 		return
@@ -855,6 +1333,10 @@ func (b *Bot) extractPhotoBytes(msg *Message) ([]byte, string, bool) {
 	if len(target.Photo) > 0 {
 		best := target.Photo[len(target.Photo)-1]
 		data, name, err := b.Client.DownloadFile(best.FileID)
+		return data, name, err == nil && len(data) > 0
+	}
+	if target.Sticker != nil {
+		data, name, err := b.Client.DownloadFile(target.Sticker.FileID)
 		return data, name, err == nil && len(data) > 0
 	}
 	if target.Document != nil && strings.HasPrefix(target.Document.MimeType, "image/") {
@@ -917,21 +1399,4 @@ func extractTelegramURL(arg string, msg *Message) string {
 		}
 	}
 	return ""
-}
-
-func splitMessageRunes(s string, maxLen int) []string {
-	r := []rune(s)
-	if len(r) <= maxLen {
-		return []string{s}
-	}
-	var parts []string
-	for len(r) > 0 {
-		end := maxLen
-		if end > len(r) {
-			end = len(r)
-		}
-		parts = append(parts, string(r[:end]))
-		r = r[end:]
-	}
-	return parts
 }

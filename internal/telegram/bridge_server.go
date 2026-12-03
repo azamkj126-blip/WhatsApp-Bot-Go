@@ -25,28 +25,37 @@ type DispatchRequest struct {
 }
 
 type DispatchMediaItem struct {
-	Kind     string   `json:"kind"` // "text", "photo", "video", "audio", "voice", "document", "sticker", "album"
-	Text     string   `json:"text,omitempty"`
-	FileB64  string   `json:"file_b64,omitempty"`
-	Filename string   `json:"filename,omitempty"`
+	Kind     string     `json:"kind"` // "text", "photo", "video", "audio", "voice", "document", "sticker", "album"
+	Text     string     `json:"text,omitempty"`
+	FileB64  string     `json:"file_b64,omitempty"`
+	Filename string     `json:"filename,omitempty"`
 	Albums   [][]string `json:"albums,omitempty"`
 }
 
 type DispatchResponse struct {
-	Handled bool                `json:"handled"`
-	Items   []DispatchMediaItem `json:"items,omitempty"`
+	Handled     bool                `json:"handled"`
+	ExpectReply bool                `json:"expect_reply,omitempty"`
+	Items       []DispatchMediaItem `json:"items,omitempty"`
 }
 
 type userbotPending struct {
-	Kind  string // "pin_type", "pin_match_count", "quran_juz", "quran_surah"
-	Query string
-	Count int
-	Juz   int
+	Kind     string // "pin_type", "pin_match_count", "quran_juz", "quran_surah", "manga_pick", "manga_ch", "novel_pick", "aki"
+	Query    string
+	Count    int
+	Juz      int
+	Manga    []commands.MangaCandidate
+	MangaTitle string
+	Chapters []commands.MangaChapterCandidate
+	Novels   []commands.NovelCandidate
+	Aki      *commands.AkiCleanState
 }
 
 var (
 	ubPendingMu sync.Mutex
 	ubPending   = make(map[string]userbotPending)
+
+	ubMailMu sync.Mutex
+	ubMail   = make(map[string]tgTempMailSession)
 )
 
 func getMediaBytes(req *DispatchRequest) ([]byte, string, bool) {
@@ -68,6 +77,10 @@ func textItem(s string) DispatchResponse {
 	return DispatchResponse{Handled: true, Items: []DispatchMediaItem{{Kind: "text", Text: s}}}
 }
 
+func promptItem(s string) DispatchResponse {
+	return DispatchResponse{Handled: true, ExpectReply: true, Items: []DispatchMediaItem{{Kind: "text", Text: s}}}
+}
+
 func fileItem(kind, filename string, data []byte, caption string) DispatchResponse {
 	return DispatchResponse{
 		Handled: true,
@@ -80,46 +93,50 @@ func fileItem(kind, filename string, data []byte, caption string) DispatchRespon
 	}
 }
 
-// DispatchUserbotCommand executes any bot command from a Telegram Userbot and returns structured media/text items (emoji-free).
+func clearUserbotPending(chatID string) {
+	ubPendingMu.Lock()
+	delete(ubPending, chatID)
+	ubPendingMu.Unlock()
+}
+
+// DispatchUserbotCommand executes any bot command from a Telegram Userbot and returns structured media/text items (zero emojis).
 func DispatchUserbotCommand(req DispatchRequest) DispatchResponse {
 	rawText := strings.TrimSpace(req.Text)
 	if rawText == "" {
 		return DispatchResponse{}
 	}
 
-	// Check interactive pending state (for numeric replies like 1..6, 2..5, Juz 1..30)
+	// Check interactive pending state first (when user replies with numbers/choices)
 	ubPendingMu.Lock()
 	pend, hasPend := ubPending[req.ChatID]
 	ubPendingMu.Unlock()
 
 	if hasPend && !strings.HasPrefix(rawText, ".") && !strings.HasPrefix(rawText, "/") {
-		cleanNum := strings.TrimSpace(strings.TrimPrefix(rawText, "/"))
-		if pend.Kind == "pin_type" {
+		clean := strings.TrimSpace(strings.TrimPrefix(rawText, "/"))
+		switch pend.Kind {
+		case "pin_type":
 			aspectMap := map[string]string{"1": "icon", "2": "banner", "3": "wallpaper", "5": "gif", "6": "video"}
-			if cleanNum == "4" {
+			if clean == "4" {
 				ubPendingMu.Lock()
 				pend.Kind = "pin_match_count"
 				ubPending[req.ChatID] = pend
 				ubPendingMu.Unlock()
-				return textItem(fmt.Sprintf("[ التطقيم ]\n----------------------\nالبحث: %s\nالعدد المطلوب: %d\n\nأرسل عدد الأشخاص من 2 إلى 5:", pend.Query, pend.Count))
+				return promptItem(fmt.Sprintf("[ التطقيم ]\n----------------------\nالبحث: %s\nعدد التطقيمات: %d\n\nأرسل عدد الأشخاص من 2 إلى 5:", pend.Query, pend.Count))
 			}
-			if aspect, ok := aspectMap[cleanNum]; ok {
-				ubPendingMu.Lock()
-				delete(ubPending, req.ChatID)
-				ubPendingMu.Unlock()
+			if aspect, ok := aspectMap[clean]; ok {
+				clearUserbotPending(req.ChatID)
 				return fetchUserbotPinterestCategory(pend.Query, aspect, pend.Count)
 			}
-		} else if pend.Kind == "pin_match_count" {
-			if n := pinterest.ParseMatchingCount(cleanNum); n >= 2 && n <= 5 {
-				ubPendingMu.Lock()
-				delete(ubPending, req.ChatID)
-				ubPendingMu.Unlock()
+		case "pin_match_count":
+			if n := pinterest.ParseMatchingCount(clean); n >= 2 && n <= 5 {
+				clearUserbotPending(req.ChatID)
 				return fetchUserbotMatchingAlbums(req.ChatID, pend.Query, n, pend.Count)
 			}
-		} else if pend.Kind == "quran_juz" {
-			if j, err := strconv.Atoi(cleanNum); err == nil && j >= 1 && j <= 30 {
+		case "quran_juz":
+			if j, err := strconv.Atoi(clean); err == nil && j >= 1 && j <= 30 {
 				surahs, err := commands.GetQuranJuzSurahs(j)
 				if err != nil {
+					clearUserbotPending(req.ChatID)
 					return textItem("تعذر جلب سور الجزء المطلوب.")
 				}
 				ubPendingMu.Lock()
@@ -131,14 +148,12 @@ func DispatchUserbotCommand(req DispatchRequest) DispatchResponse {
 				for _, s := range surahs {
 					sb.WriteString(fmt.Sprintf("%d. سورة %s (%d آية)\n", s.Number, s.Arabic, s.Ayahs))
 				}
-				sb.WriteString("\nأرسل رقم السورة (أو 0 لتحميل الجزء كاملاً).")
-				return textItem(sb.String())
+				sb.WriteString("\nأرسل رقم السورة (أو 0 لتحميل الجزء كاملاً):")
+				return promptItem(sb.String())
 			}
-		} else if pend.Kind == "quran_surah" {
-			if n, err := strconv.Atoi(cleanNum); err == nil {
-				ubPendingMu.Lock()
-				delete(ubPending, req.ChatID)
-				ubPendingMu.Unlock()
+		case "quran_surah":
+			if n, err := strconv.Atoi(clean); err == nil {
+				clearUserbotPending(req.ChatID)
 				if n == 0 {
 					pdfBytes, fname, err := commands.BuildJuzPDFBytes(pend.Juz)
 					if err != nil {
@@ -152,6 +167,93 @@ func DispatchUserbotCommand(req DispatchRequest) DispatchResponse {
 				}
 				return fileItem("document", fname, pdfBytes, "")
 			}
+		case "manga_pick":
+			if idx, err := strconv.Atoi(clean); err == nil && idx >= 1 && idx <= len(pend.Manga) {
+				chosen := pend.Manga[idx-1]
+				chapters, err := commands.FetchMangaChaptersClean(chosen.ID)
+				if err != nil {
+					clearUserbotPending(req.ChatID)
+					return textItem(err.Error())
+				}
+				ubPendingMu.Lock()
+				ubPending[req.ChatID] = userbotPending{Kind: "manga_ch", MangaTitle: chosen.Title, Chapters: chapters}
+				ubPendingMu.Unlock()
+				var sb strings.Builder
+				sb.WriteString(fmt.Sprintf("[ %s — أحدث الفصول ]\n----------------------\n", chosen.Title))
+				maxShow := len(chapters)
+				if maxShow > 20 {
+					maxShow = 20
+				}
+				for i := 0; i < maxShow; i++ {
+					c := chapters[i]
+					sb.WriteString(fmt.Sprintf("%d. الفصل %s [%s]\n", i+1, c.Chapter, strings.ToUpper(c.Lang)))
+				}
+				sb.WriteString("\nأرسل رقم الفصل للتحميل بصيغة PDF:")
+				return promptItem(sb.String())
+			}
+		case "manga_ch":
+			if idx, err := strconv.Atoi(clean); err == nil && idx >= 1 && idx <= len(pend.Chapters) {
+				clearUserbotPending(req.ChatID)
+				ch := pend.Chapters[idx-1]
+				pdfBytes, fname, err := commands.BuildMangaChapterPDFBytes(pend.MangaTitle, ch)
+				if err != nil {
+					return textItem(err.Error())
+				}
+				return fileItem("document", fname, pdfBytes, fmt.Sprintf("%s — Ch %s", pend.MangaTitle, ch.Chapter))
+			}
+		case "novel_pick":
+			if idx, err := strconv.Atoi(clean); err == nil && idx >= 1 && idx <= len(pend.Novels) {
+				clearUserbotPending(req.ChatID)
+				chosen := pend.Novels[idx-1]
+				pdfBytes, fname, err := commands.BuildNovelPDFBytes(chosen)
+				if err != nil {
+					return textItem(err.Error())
+				}
+				return fileItem("document", fname, pdfBytes, chosen.Title)
+			}
+		case "aki":
+			if pend.Aki == nil {
+				clearUserbotPending(req.ChatID)
+				break
+			}
+			if pend.Aki.Guessing {
+				if clean == "1" || clean == "نعم" || clean == "صح" {
+					clearUserbotPending(req.ChatID)
+					return textItem("تم الفوز. شكراً للعبك مع أكيناتور.")
+				}
+				if clean == "2" || clean == "لا" || clean == "غلط" {
+					if err := commands.ResumeAkinatorClean(pend.Aki); err != nil {
+						clearUserbotPending(req.ChatID)
+						return textItem(err.Error())
+					}
+					return promptItem(formatUserbotAkiQuestion(pend.Aki))
+				}
+			}
+			ansMap := map[string]string{
+				"1": "0", "نعم": "0",
+				"2": "1", "لا": "1",
+				"3": "2", "لا اعلم": "2",
+				"4": "3", "ممكن": "3", "من الممكن": "3",
+				"5": "4", "الظاهر لا": "4",
+			}
+			if code, ok := ansMap[strings.ToLower(clean)]; ok {
+				if err := commands.AnswerAkinatorClean(pend.Aki, code); err != nil {
+					clearUserbotPending(req.ChatID)
+					return textItem(err.Error())
+				}
+				if pend.Aki.Guessing {
+					txt := fmt.Sprintf("[ تخمين أكيناتور ]\n----------------------\n%s\n%s\n\nهل إجابتي صحيحة؟\n1. نعم\n2. لا", pend.Aki.GuessName, pend.Aki.GuessDesc)
+					if pend.Aki.GuessImg != "" {
+						if img, err := pinterest.DownloadImage(pend.Aki.GuessImg); err == nil && len(img) > 100 {
+							return DispatchResponse{Handled: true, ExpectReply: true, Items: []DispatchMediaItem{
+								{Kind: "photo", FileB64: base64.StdEncoding.EncodeToString(img), Filename: "aki.jpg", Text: txt},
+							}}
+						}
+					}
+					return promptItem(txt)
+				}
+				return promptItem(formatUserbotAkiQuestion(pend.Aki))
+			}
 		}
 	}
 
@@ -162,40 +264,42 @@ func DispatchUserbotCommand(req DispatchRequest) DispatchResponse {
 
 	switch cmd {
 	case ".اوامر", ".أوامر", "/start", "/menu", "/help":
-		return textItem(`[ BAYMAX // TELEGRAM USERBOT ]
+		clearUserbotPending(req.ChatID)
+		return textItem(`[ BAYMAX // TELEGRAM ]
 ----------------------
-[ 01 ] الميديا والتحميل
-  • .تحميل [رابط/اسم] — تحميل فيديو (يوتيوب / تيك توك / انستا)
-  • .اغنية [اسم/رابط] — تحميل MP3
-  • .ليركس [اسم] — كلمات الأغنية مع الغلاف
-  • .اسم الاغنية — معرفة الأغنية (بالرد)
-  • .mp3 / .كتم / .كاريوكي / .اكابيلا — معالجة الصوت والفيديو
-
-[ 02 ] بينتريست والتطقيم
-  • .بينتريست [بحث] [عدد] — بحث تفاعلي (1-6)
+[ 01 ] الميديا وبنتريست
+  • .تحميل [رابط أو اسم] — تحميل فيديو (يوتيوب / تيك توك / انستا)
+  • .mp3 — تحويل فيديو إلى MP3 (بالرد)
+  • .بينتريست [بحث] [عدد] — بحث صور وتطقيمات (2 إلى 5)
   • .تطقيم [بحث] [2-5] — تطقيمات مجمعة في ألبوم
-  • .فوريو — مقترحات عشوائية
 
-[ 03 ] القرآن والتفسير والأنمي
+[ 02 ] المانجا والكتب والروايات
+  • .مانجا / .مانهاوا [اسم] — بحث وقراءة الفصول PDF
+  • .كتاب / .رواية [اسم] — البحث وتحميل الكتب والروايات PDF
+
+[ 03 ] الملصقات والحزم والخطوط
+  • .ملصق / .ملصق دائري / .ملصق شفاف / .لصورة
+  • .بيكسل ارت [دقة] / .سكيتش
+  • .قائمة الخطوط / .خط [رقم] [نص إنجليزي]
+
+[ 04 ] الروابط و QR
+  • .qr [نص] / .فك qr (بالرد)
+  • .فحص [رابط] / .اختصار [رابط] / .فك اختصار [رابط]
+
+[ 05 ] الألعاب
+  • .اكيناتور — لعبة تخمين الشخصيات
+
+[ 06 ] القسم الديني
   • .قران — الـ 30 جزء والسور PDF
-  • .سورة [اسم] — تحميل السورة PDF
-  • .تفسير [سورة] [آية] — التفسير الميسر
-  • .اسماء الله / .سيرة [حدث]
-  • .اسم انمي / .اسم مانجا (بالرد على صورة)
+  • .سورة [اسم] / .تفسير [سورة] [آية]
+  • .اسماء الله / .حديث / .قائمة الاحاديث / .مواعيد صلاة [مدينة]
 
-[ 04 ] الصوتيات والصور والروابط
-  • .فويس [نص] — نص إلى بصمة صوتية
-  • .نص — تفريغ الصوت/الفيديو لنص (بالرد)
-  • .ترجم [لغة] [نص] — ترجمة فورية
-  • .ملصق / .بيكسل ارت / .سكيتش / .pdf (بالرد على صورة)
-  • .qr [نص] / .فك qr
-  • .اختصار / .فك اختصار / .فحص رابط [رابط]
+[ 07 ] الأدوات المميزة
+  • .ويكيبيديا [موضوع] — ملخص موسوعي مفصل مع صورة
+  • .طقس [مدينة] — حالة الطقس
+  • .ايميل / .فحص ايميل — بريد مؤقت وصندوق الوارد`)
 
-[ 05 ] الأدوات العامة وإدارة القروب
-  • .ويكيبيديا [موضوع] / .طقس [مدينة] / .مواعيد صلاة [مدينة] / .توقيت [مدينة]
-  • .قائمة الخطوط / .خط [رقم] [نص] / .ايميل
-  • .حذف [عدد] / .طرد / .ميوت / .فك ميوت / .منشن الكل`)
-
+	// Section 01: Media & Pinterest
 	case ".بينتريست", ".بحث", "/pin":
 		if arg == "" {
 			return textItem("اكتب كلمة البحث، مثال: .بينتريست anime 4")
@@ -204,7 +308,7 @@ func DispatchUserbotCommand(req DispatchRequest) DispatchResponse {
 		ubPendingMu.Lock()
 		ubPending[req.ChatID] = userbotPending{Kind: "pin_type", Query: q, Count: c}
 		ubPendingMu.Unlock()
-		return textItem(fmt.Sprintf("[ بينتريست — %s ]\n----------------------\n1. Icons\n2. Banner\n3. Wallpaper\n4. Matching Icons (تطقيم)\n5. GIF\n6. Video\n\nأرسل الرقم المطلوب (1-6):", q))
+		return promptItem(fmt.Sprintf("[ بينتريست — %s ]\n----------------------\n1. Icons\n2. Banner\n3. Wallpaper\n4. Matching Icons (تطقيم)\n5. GIF\n6. Video\n\nأرسل الرقم المطلوب (1-6):", q))
 
 	case ".تطقيم", "/match":
 		q, n := pinterest.ParseMatchingQueryAndCount(arg)
@@ -236,217 +340,66 @@ func DispatchUserbotCommand(req DispatchRequest) DispatchResponse {
 		}
 		return fileItem("video", "video.mp4", data, "")
 
-	case ".اغنية", ".أغنية", "/song":
-		if arg == "" {
-			return textItem("اكتب اسم الأغنية أو الرابط بعد الأمر.")
+	case ".mp3", "/mp3":
+		media, _, ok := getMediaBytes(&req)
+		if !ok {
+			return textItem("يرجى الرد على فيديو.")
 		}
-		target := arg
-		if !strings.HasPrefix(strings.ToLower(target), "http") {
-			target = "ytsearch1:" + target
-		}
-		fp, _, _, _, cleanup, errMsg := commands.DownloadMediaCore(target, "audio", arg)
-		defer cleanup()
-		if errMsg != "" {
-			return textItem(errMsg)
-		}
-		data, err := os.ReadFile(fp)
-		if err != nil {
-			return textItem("تعذر قراءة الملف الصوتي.")
-		}
-		return fileItem("audio", "song.mp3", data, arg)
-
-	case ".ليركس", ".كلمات", "/lyrics":
-		if arg == "" {
-			return textItem("اكتب اسم الأغنية بعد الأمر.")
-		}
-		title, artist, album, lyrics, coverURL, err := commands.FetchLyricsClean(arg)
+		out, err := commands.ExtractMP3FromVideoBytes(media)
 		if err != nil {
 			return textItem(err.Error())
 		}
-		header := fmt.Sprintf("[ %s — %s ]\n----------------------\n", title, artist)
-		if album != "" {
-			header += "الألبوم: " + album + "\n\n"
-		}
-		var items []DispatchMediaItem
-		if coverURL != "" {
-			if img, err := pinterest.DownloadImage(coverURL); err == nil && len(img) > 100 {
-				items = append(items, DispatchMediaItem{Kind: "photo", FileB64: base64.StdEncoding.EncodeToString(img), Filename: "cover.jpg", Text: header})
-				header = ""
-			}
-		}
-		items = append(items, DispatchMediaItem{Kind: "text", Text: header + lyrics})
-		return DispatchResponse{Handled: true, Items: items}
+		return fileItem("audio", "extracted.mp3", out, "")
 
-	case ".ويكيبيديا", ".ويكي", ".من هو", ".من هي", "/wiki":
+	// Section 02: Manga & Books/Novels
+	case ".مانجا", ".مانهاوا", ".مانهوا", "/manga", "/manhwa":
 		if arg == "" {
-			return textItem("اكتب اسم الموضوع بعد الأمر.")
+			return textItem("اكتب اسم المانجا أو المانهوا، مثال: .مانجا solo leveling")
 		}
-		title, desc, extract, pageURL, thumbURL, err := commands.FetchWikiClean(arg)
+		items, err := commands.SearchMangaListClean(arg)
 		if err != nil {
 			return textItem(err.Error())
 		}
-		body := fmt.Sprintf("[ %s ]\n----------------------\n", title)
-		if desc != "" {
-			body += desc + "\n\n"
-		}
-		body += extract
-		if pageURL != "" {
-			body += "\n\nالرابط: " + pageURL
-		}
-		if thumbURL != "" {
-			if img, err := pinterest.DownloadImage(thumbURL); err == nil && len(img) > 100 {
-				return DispatchResponse{Handled: true, Items: []DispatchMediaItem{
-					{Kind: "photo", FileB64: base64.StdEncoding.EncodeToString(img), Filename: "wiki.jpg", Text: "[ " + title + " ]"},
-					{Kind: "text", Text: body},
-				}}
-			}
-		}
-		return textItem(body)
-
-	case ".طقس", "/weather":
-		if arg == "" {
-			return textItem("اكتب اسم المدينة بعد الأمر.")
-		}
-		res, err := commands.FetchWeatherClean(arg)
-		if err != nil {
-			return textItem(err.Error())
-		}
-		return textItem(res)
-
-	case ".مواعيد صلاة", ".مواعيد الصلاة", "/prayer":
-		if arg == "" {
-			arg = "Riyadh"
-		}
-		res, err := commands.FetchPrayerClean(arg)
-		if err != nil {
-			return textItem(err.Error())
-		}
-		return textItem(res)
-
-	case ".توقيت", "/time":
-		if arg == "" {
-			arg = "Riyadh"
-		}
-		res, err := commands.FetchCurrentTimeClean(arg)
-		if err != nil {
-			return textItem(err.Error())
-		}
-		return textItem(res)
-
-	case ".قران", ".قرآن", "/quran":
 		ubPendingMu.Lock()
-		ubPending[req.ChatID] = userbotPending{Kind: "quran_juz"}
+		ubPending[req.ChatID] = userbotPending{Kind: "manga_pick", Manga: items}
 		ubPendingMu.Unlock()
-		return textItem("[ القرآن الكريم — الـ 30 جزء ]\n----------------------\nأرسل رقم الجزء (من 1 إلى 30) لعرض سوره أو تحميله PDF:")
+		var sb strings.Builder
+		sb.WriteString(fmt.Sprintf("[ نتائج المانجا / المانهوا — %s ]\n----------------------\n", arg))
+		for i, it := range items {
+			meta := it.Status
+			if it.Year > 0 {
+				meta = fmt.Sprintf("%s - %d", meta, it.Year)
+			}
+			sb.WriteString(fmt.Sprintf("%d. %s (%s)\n", i+1, it.Title, meta))
+		}
+		sb.WriteString("\nأرسل رقم العمل لعرض الفصول:")
+		return promptItem(sb.String())
 
-	case ".سورة", "/surah":
+	case ".كتاب", ".رواية", "/book", "/novel":
 		if arg == "" {
-			return textItem("اكتب اسم السورة أو رقمها، مثال: .سورة الكهف")
+			return textItem("اكتب اسم الكتاب أو الرواية، مثال: .كتاب أرض زيكولا")
 		}
-		pdfBytes, fname, err := commands.BuildSurahPDFBytes(arg)
+		items, err := commands.SearchNovelsListClean(arg)
 		if err != nil {
 			return textItem(err.Error())
 		}
-		return fileItem("document", fname, pdfBytes, "")
+		ubPendingMu.Lock()
+		ubPending[req.ChatID] = userbotPending{Kind: "novel_pick", Novels: items}
+		ubPendingMu.Unlock()
+		var sb strings.Builder
+		sb.WriteString(fmt.Sprintf("[ الكتب والروايات PDF — %s ]\n----------------------\n", arg))
+		for i, it := range items {
+			if it.Creator != "" && strings.ToLower(it.Creator) != "unknown" {
+				sb.WriteString(fmt.Sprintf("%d. %s — %s\n", i+1, it.Title, it.Creator))
+			} else {
+				sb.WriteString(fmt.Sprintf("%d. %s\n", i+1, it.Title))
+			}
+		}
+		sb.WriteString("\nأرسل رقم الكتاب لتحميله PDF:")
+		return promptItem(sb.String())
 
-	case ".تفسير", "/tafsir":
-		res, err := commands.FetchTafsirClean(arg)
-		if err != nil {
-			return textItem(err.Error())
-		}
-		return textItem(res)
-
-	case ".اسماء الله", ".أسماء الله", "/asma":
-		return textItem(commands.FetchAsmaAlHusnaClean())
-
-	case ".سيرة", ".السيرة", "/seerah":
-		res, err := commands.FetchSeerahClean(arg)
-		if err != nil {
-			return textItem(err.Error())
-		}
-		return textItem(res)
-
-	case ".فويس", "/tts":
-		if arg == "" {
-			return textItem("اكتب النص بعد الأمر.")
-		}
-		mp3Bytes, err := commands.SynthesizeTTSBytes(arg)
-		if err != nil {
-			return textItem(err.Error())
-		}
-		return fileItem("voice", "voice.mp3", mp3Bytes, "")
-
-	case ".نص", ".تفريغ", "/stt":
-		media, _, ok := getMediaBytes(&req)
-		if !ok {
-			return textItem("يرجى الرد على رسالة صوتية أو فيديو.")
-		}
-		txt, err := commands.TranscribeMediaBytes(media, "ar")
-		if err != nil {
-			return textItem(err.Error())
-		}
-		return textItem(txt)
-
-	case ".ترجم", "/tr":
-		targetLang := "ar"
-		textToTrans := arg
-		if fields := strings.Fields(arg); len(fields) >= 2 && len(fields[0]) <= 3 {
-			targetLang = strings.ToLower(fields[0])
-			textToTrans = strings.TrimSpace(arg[len(fields[0]):])
-		}
-		if textToTrans == "" {
-			return textItem("اكتب النص أو رد على رسالة لترجمتها.")
-		}
-		tr, err := commands.TranslateText(textToTrans, targetLang)
-		if err != nil {
-			return textItem(err.Error())
-		}
-		return textItem(tr)
-
-	case ".qr", "/qr":
-		if arg == "" {
-			return textItem("اكتب النص أو الرابط بعد .qr")
-		}
-		pngBytes, err := commands.EncodeQRBytes(arg)
-		if err != nil {
-			return textItem("تعذر إنشاء QR.")
-		}
-		return fileItem("photo", "qr.png", pngBytes, "")
-
-	case ".فك qr", "/unqr":
-		media, _, ok := getMediaBytes(&req)
-		if !ok {
-			return textItem("يرجى الرد على صورة QR.")
-		}
-		res, err := commands.DecodeQRBytes(media)
-		if err != nil || len(res) == 0 {
-			return textItem("لم يتم العثور على رمز QR واضح.")
-		}
-		return textItem("[ محتوى QR ]\n----------------------\n" + strings.Join(res, "\n"))
-
-	case ".اختصار", "/short":
-		if arg == "" {
-			return textItem("أرسل الرابط بعد .اختصار")
-		}
-		short, err := commands.ShortenURLClean(arg)
-		if err != nil {
-			return textItem(err.Error())
-		}
-		return textItem("[ تم اختصار الرابط ]\n----------------------\n" + short)
-
-	case ".فك اختصار", "/unshort":
-		if arg == "" {
-			return textItem("أرسل الرابط بعد .فك اختصار")
-		}
-		return textItem(commands.InspectURLClean(arg, false))
-
-	case ".فحص رابط", "/check":
-		if arg == "" {
-			return textItem("أرسل الرابط بعد .فحص رابط")
-		}
-		return textItem(commands.InspectURLClean(arg, true))
-
-	case ".ملصق", "/sticker":
+	// Section 03: Stickers, Effects & Fonts
+	case ".ملصق", "/sticker", ".زرف", ".سرقة", "/steal":
 		media, _, ok := getMediaBytes(&req)
 		if !ok {
 			return textItem("يرجى الرد على صورة.")
@@ -456,6 +409,39 @@ func DispatchUserbotCommand(req DispatchRequest) DispatchResponse {
 			return textItem("تعذر تحويل الصورة إلى ملصق.")
 		}
 		return fileItem("sticker", "sticker.webp", webpData, "")
+
+	case ".ملصق دائري", ".دائري", "/circlesticker":
+		media, _, ok := getMediaBytes(&req)
+		if !ok {
+			return textItem("يرجى الرد على صورة.")
+		}
+		webpData, err := commands.CircleStickerBytes(media)
+		if err != nil {
+			return textItem(err.Error())
+		}
+		return fileItem("sticker", "circle.webp", webpData, "")
+
+	case ".ملصق شفاف", ".تفريغ", "/nobgsticker":
+		media, _, ok := getMediaBytes(&req)
+		if !ok {
+			return textItem("يرجى الرد على صورة.")
+		}
+		webpData, err := commands.TransparentBGStickerBytes(media)
+		if err != nil {
+			return textItem(err.Error())
+		}
+		return fileItem("sticker", "cutout.webp", webpData, "")
+
+	case ".لصورة", "/toimg":
+		media, _, ok := getMediaBytes(&req)
+		if !ok {
+			return textItem("يرجى الرد على ملصق.")
+		}
+		pngBytes, err := commands.StickerToPNGBytes(media)
+		if err != nil {
+			return textItem("تعذر تحويل الملصق إلى صورة.")
+		}
+		return fileItem("photo", "sticker.png", pngBytes, "")
 
 	case ".بيكسل ارت", ".بيكسل آرت", ".بيكسل", "/pixel":
 		media, _, ok := getMediaBytes(&req)
@@ -483,72 +469,6 @@ func DispatchUserbotCommand(req DispatchRequest) DispatchResponse {
 		}
 		return fileItem("photo", "sketch.jpg", out, "")
 
-	case ".pdf", "/pdf":
-		media, _, ok := getMediaBytes(&req)
-		if !ok {
-			return textItem("يرجى الرد على صورة.")
-		}
-		pdfBytes, err := commands.ImageBytesToPDF(media)
-		if err != nil {
-			return textItem(err.Error())
-		}
-		return fileItem("document", "image.pdf", pdfBytes, "")
-
-	case ".اسم انمي", ".اسم الانمي", "/whoanime":
-		media, fname, ok := getMediaBytes(&req)
-		if !ok {
-			return textItem("يرجى الرد على لقطة أنمي.")
-		}
-		return textItem(commands.IdentifyAnimeFromBytes(media, fname))
-
-	case ".اسم مانجا", ".اسم المانجا", "/whomanga":
-		media, fname, ok := getMediaBytes(&req)
-		if !ok {
-			return textItem("يرجى الرد على صفحة مانجا.")
-		}
-		return textItem(commands.IdentifyMangaFromBytes(media, fname))
-
-	case ".اسم الاغنية", ".اسم الأغنية", ".شازام", "/shazam":
-		media, _, ok := getMediaBytes(&req)
-		if !ok {
-			return textItem("يرجى الرد على صوت أو فيديو.")
-		}
-		return textItem(commands.IdentifySongFromBytes(media))
-
-	case ".mp3", "/mp3":
-		media, _, ok := getMediaBytes(&req)
-		if !ok {
-			return textItem("يرجى الرد على فيديو.")
-		}
-		out, err := commands.ExtractMP3FromVideoBytes(media)
-		if err != nil {
-			return textItem(err.Error())
-		}
-		return fileItem("audio", "extracted.mp3", out, "")
-
-	case ".كتم", ".عزل", "/mutevid":
-		media, _, ok := getMediaBytes(&req)
-		if !ok {
-			return textItem("يرجى الرد على فيديو.")
-		}
-		out, err := commands.MuteVideoBytes(media)
-		if err != nil {
-			return textItem(err.Error())
-		}
-		return fileItem("video", "muted.mp4", out, "")
-
-	case ".كاريوكي", ".اكابيلا", ".أكابيلا", "/karaoke", "/acapella":
-		media, _, ok := getMediaBytes(&req)
-		if !ok {
-			return textItem("يرجى الرد على صوت أو فيديو.")
-		}
-		vocalsOnly := cmd == ".اكابيلا" || cmd == ".أكابيلا" || cmd == "/acapella"
-		out, err := commands.SeparateKaraokeBytes(media, vocalsOnly)
-		if err != nil {
-			return textItem(err.Error())
-		}
-		return fileItem("audio", "processed.mp3", out, "")
-
 	case ".قائمة الخطوط", ".الخطوط", "/fonts":
 		return textItem(commands.FormatFontListClean())
 
@@ -564,14 +484,193 @@ func DispatchUserbotCommand(req DispatchRequest) DispatchResponse {
 		}
 		return textItem(styled)
 
-	case ".ايميل", ".إيميل", "/tempmail":
-		addr, _, err := commands.CreateTempMailClean()
+	// Section 04: Links & QR
+	case ".qr", "/qr":
+		if arg == "" {
+			return textItem("اكتب النص أو الرابط بعد .qr")
+		}
+		pngBytes, err := commands.EncodeQRBytes(arg)
+		if err != nil {
+			return textItem("تعذر إنشاء QR.")
+		}
+		return fileItem("photo", "qr.png", pngBytes, "")
+
+	case ".فك qr", "/unqr":
+		media, _, ok := getMediaBytes(&req)
+		if !ok {
+			return textItem("يرجى الرد على صورة QR.")
+		}
+		res, err := commands.DecodeQRBytes(media)
+		if err != nil || len(res) == 0 {
+			return textItem("لم يتم العثور على رمز QR واضح.")
+		}
+		return textItem("[ محتوى QR ]\n----------------------\n" + strings.Join(res, "\n"))
+
+	case ".فحص", ".فحص رابط", "/check":
+		if arg == "" {
+			return textItem("أرسل الرابط بعد .فحص")
+		}
+		return textItem(commands.InspectURLClean(arg, true))
+
+	case ".اختصار", "/short":
+		if arg == "" {
+			return textItem("أرسل الرابط بعد .اختصار")
+		}
+		short, err := commands.ShortenURLClean(arg)
 		if err != nil {
 			return textItem(err.Error())
 		}
-		return textItem("[ البريد المؤقت ]\n----------------------\n" + addr)
+		return textItem("[ تم اختصار الرابط ]\n----------------------\n" + short)
+
+	case ".فك اختصار", "/unshort":
+		if arg == "" {
+			return textItem("أرسل الرابط بعد .فك اختصار")
+		}
+		return textItem(commands.InspectURLClean(arg, false))
+
+	// Section 05: Games (Akinator)
+	case ".اكيناتور", ".أكيناتور", ".مارد", ".المارد", "/akinator":
+		state, err := commands.StartAkinatorClean()
+		if err != nil {
+			return textItem(err.Error())
+		}
+		ubPendingMu.Lock()
+		ubPending[req.ChatID] = userbotPending{Kind: "aki", Aki: state}
+		ubPendingMu.Unlock()
+		return promptItem(formatUserbotAkiQuestion(state))
+
+	case ".ايقاف_اكيناتور", ".انسحاب":
+		clearUserbotPending(req.ChatID)
+		return textItem("تم إنهاء لعبة أكيناتور.")
+
+	// Section 06: Religious (NO Seerah)
+	case ".قران", ".قرآن", "/quran":
+		ubPendingMu.Lock()
+		ubPending[req.ChatID] = userbotPending{Kind: "quran_juz"}
+		ubPendingMu.Unlock()
+		return promptItem("[ القرآن الكريم — الـ 30 جزء ]\n----------------------\nأرسل رقم الجزء (من 1 إلى 30) لعرض سوره أو تحميله PDF:")
+
+	case ".سورة", "/surah":
+		if arg == "" {
+			return textItem("اكتب اسم السورة أو رقمها، مثال: .سورة الكهف")
+		}
+		pdfBytes, fname, err := commands.BuildSurahPDFBytes(arg)
+		if err != nil {
+			return textItem(err.Error())
+		}
+		return fileItem("document", fname, pdfBytes, "")
+
+	case ".تفسير", "/tafsir":
+		res, err := commands.FetchTafsirClean(arg)
+		if err != nil {
+			return textItem(err.Error())
+		}
+		return textItem(res)
+
+	case ".اسماء الله", ".أسماء الله", "/asma":
+		return textItem(commands.FetchAsmaAlHusnaClean())
+
+	case ".قائمة الاحاديث":
+		cats := commands.GetHadithCategoriesClean()
+		var sb strings.Builder
+		sb.WriteString("[ أقسام الأحاديث الشريفة ]\n----------------------\n")
+		for i, c := range cats {
+			if i >= 40 {
+				break
+			}
+			sb.WriteString(fmt.Sprintf("%d. %s (%s)\n", c.Index, c.Title, c.Count))
+		}
+		sb.WriteString("\nلجلب حديث من قسم معين اكتب: .حديث [رقم القسم]")
+		return textItem(sb.String())
+
+	case ".حديث", "/hadith":
+		idx, _ := strconv.Atoi(strings.TrimSpace(arg))
+		h, err := commands.FetchHadithClean(idx)
+		if err != nil {
+			return textItem(err.Error())
+		}
+		return textItem(h)
+
+	case ".مواعيد صلاة", ".مواعيد الصلاة", "/prayer":
+		if arg == "" {
+			arg = "Riyadh"
+		}
+		res, err := commands.FetchPrayerClean(arg)
+		if err != nil {
+			return textItem(err.Error())
+		}
+		return textItem(res)
+
+	// Section 07: Dedicated Special Tools (Wikipedia Enhanced, Weather, TempMail)
+	case ".ويكيبيديا", ".ويكي", ".من هو", ".من هي", "/wiki":
+		if arg == "" {
+			return textItem("اكتب اسم الموضوع بعد الأمر، مثال: .ويكيبيديا ابن سينا")
+		}
+		res, err := commands.FetchWikiRich(arg, "", "")
+		if err != nil {
+			return textItem(err.Error())
+		}
+		body := fmt.Sprintf("[ %s ]\n----------------------\n%s", res.Title, res.Extract)
+		if res.PageURL != "" {
+			body += "\n\nالرابط: " + res.PageURL
+		}
+		if len(res.Alternatives) > 0 {
+			body += "\n\nمقالات ذات صلة:"
+			for i, a := range res.Alternatives {
+				if i >= 3 {
+					break
+				}
+				body += "\n  • " + a.Title
+			}
+		}
+		if res.ThumbURL != "" {
+			if img, err := pinterest.DownloadImage(res.ThumbURL); err == nil && len(img) > 100 {
+				return DispatchResponse{Handled: true, Items: []DispatchMediaItem{
+					{Kind: "photo", FileB64: base64.StdEncoding.EncodeToString(img), Filename: "wiki.jpg", Text: "[ " + res.Title + " ]"},
+					{Kind: "text", Text: body},
+				}}
+			}
+		}
+		return textItem(body)
+
+	case ".طقس", "/weather":
+		if arg == "" {
+			return textItem("اكتب اسم المدينة، مثال: .طقس الرياض")
+		}
+		res, err := commands.FetchWeatherClean(arg)
+		if err != nil {
+			return textItem(err.Error())
+		}
+		return textItem(res)
+
+	case ".ايميل", ".إيميل", "/tempmail":
+		addr, token, err := commands.CreateTempMailClean()
+		if err != nil {
+			return textItem(err.Error())
+		}
+		ubMailMu.Lock()
+		ubMail[req.ChatID] = tgTempMailSession{Address: addr, Token: token}
+		ubMailMu.Unlock()
+		return textItem(fmt.Sprintf("[ البريد المؤقت ]\n----------------------\n%s\n\nلقراءة الرسائل وأكواد التفعيل الواردة اكتب: .فحص ايميل", addr))
+
+	case ".فحص ايميل":
+		ubMailMu.Lock()
+		sess, ok := ubMail[req.ChatID]
+		ubMailMu.Unlock()
+		if !ok {
+			return textItem("لا يوجد بريد مؤقت نشط، أنشئ بريداً أولاً عبر: .ايميل")
+		}
+		inbox, err := commands.CheckTempMailInboxClean(sess.Token)
+		if err != nil {
+			return textItem(err.Error())
+		}
+		return textItem(fmt.Sprintf("[ صندوق الوارد — %s ]\n----------------------\n%s", sess.Address, inbox))
 	}
 	return DispatchResponse{}
+}
+
+func formatUserbotAkiQuestion(s *commands.AkiCleanState) string {
+	return fmt.Sprintf("[ أكيناتور — السؤال %d ]\n----------------------\n%s\n\n1. نعم\n2. لا\n3. لا أعلم\n4. من المحتمل\n5. الظاهر لا\n(أو .انسحاب للإنهاء)", s.Step, s.Question)
 }
 
 func fetchUserbotPinterestCategory(query, aspect string, count int) DispatchResponse {
@@ -637,11 +736,10 @@ func fetchUserbotMatchingAlbums(chatID, query string, peopleCount, setCount int)
 
 	var albums [][]string
 	for _, urls := range groups {
+		imgs := downloadURLsConcurrently(urls, len(urls))
 		var b64s []string
-		for _, u := range urls {
-			if data, err := pinterest.DownloadImage(u); err == nil && len(data) > 100 {
-				b64s = append(b64s, base64.StdEncoding.EncodeToString(data))
-			}
+		for _, img := range imgs {
+			b64s = append(b64s, base64.StdEncoding.EncodeToString(img))
 		}
 		if len(b64s) >= 2 {
 			albums = append(albums, b64s)
@@ -658,14 +756,17 @@ func fetchUserbotMatchingAlbums(chatID, query string, peopleCount, setCount int)
 }
 
 func buildAlbumFromPins(pins []pinterest.PinResult, count int, caption string) DispatchResponse {
-	var b64s []string
+	var urls []string
 	for _, p := range pins {
-		if len(b64s) >= count || len(b64s) >= 10 {
+		if len(urls) >= count || len(urls) >= 10 {
 			break
 		}
-		if data, err := pinterest.DownloadImage(p.URL); err == nil && len(data) > 100 {
-			b64s = append(b64s, base64.StdEncoding.EncodeToString(data))
-		}
+		urls = append(urls, p.URL)
+	}
+	imgs := downloadURLsConcurrently(urls, 10)
+	var b64s []string
+	for _, data := range imgs {
+		b64s = append(b64s, base64.StdEncoding.EncodeToString(data))
 	}
 	if len(b64s) == 0 {
 		return textItem("تعذر تحميل الصور.")

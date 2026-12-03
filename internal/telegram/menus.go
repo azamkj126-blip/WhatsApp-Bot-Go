@@ -9,107 +9,136 @@ import (
 )
 
 func mainMenuText() string {
-	return `<b>[ BAYMAX // CORE SYSTEM ]</b>
+	return `<b>[ BAYMAX // TELEGRAM SYSTEM ]</b>
 ━━━━━━━━━━━━━━━━━━━━━━
-مرحباً بك في نسخة تليجرام الاحترافية.
-اختر القسم من الأزرار بالأسفل لتصفح الأوامر، أو استخدم الأوامر مباشرة:
+اختر القسم من الأزرار بالأسفل لعرض الأوامر والتشغيل الفوري:
 
-<b>[ 01 ]</b> الميديا والتحميل
-<b>[ 02 ]</b> بينتريست والتطقيم
-<b>[ 03 ]</b> القرآن والتفسير والأنمي
-<b>[ 04 ]</b> الصوتيات والصور والروابط
-<b>[ 05 ]</b> الأدوات العامة والمعلومات
+<b>[ 01 ]</b> الميديا وبنتريست
+<b>[ 02 ]</b> المانجا والكتب والروايات
+<b>[ 03 ]</b> الملصقات والحزم والخطوط
+<b>[ 04 ]</b> الروابط و QR
+<b>[ 05 ]</b> الألعاب (أكيناتور)
+<b>[ 06 ]</b> القسم الديني
+<b>[ 07 ]</b> الأدوات المميزة
 ━━━━━━━━━━━━━━━━━━━━━━
-<i>ملاحظة: يدعم البوت الوضع المدمج (Inline) في أي محادثة بكتابة اسم البوت متبوعاً بكلمة البحث.</i>`
+<i>اضغط على أي زر للتصفح أو استخدم البحث المدمج بكتابة اسم البوت.</i>`
 }
 
 func mainMenuKeyboard() *InlineKeyboardMarkup {
 	return &InlineKeyboardMarkup{
 		InlineKeyboard: [][]InlineKeyboardButton{
 			{
-				{Text: "[ 01 ] الميديا والتحميل", CallbackData: "menu:cat:1"},
-				{Text: "[ 02 ] بينتريست والتطقيم", CallbackData: "menu:cat:2"},
+				{Text: "01 | الميديا وبنتريست", CallbackData: "menu:cat:1"},
+				{Text: "02 | المانجا والكتب", CallbackData: "menu:cat:2"},
 			},
 			{
-				{Text: "[ 03 ] القرآن والأنمي", CallbackData: "menu:cat:3"},
-				{Text: "[ 04 ] الصور والصوت والروابط", CallbackData: "menu:cat:4"},
+				{Text: "03 | الملصقات والخطوط", CallbackData: "menu:cat:3"},
+				{Text: "04 | الروابط و QR", CallbackData: "menu:cat:4"},
 			},
 			{
-				{Text: "[ 05 ] الأدوات العامة", CallbackData: "menu:cat:5"},
-				{Text: "تصفح القرآن (30 جزء)", CallbackData: "menu:quran:1"},
+				{Text: "05 | الألعاب (أكيناتور)", CallbackData: "menu:cat:5"},
+				{Text: "06 | القسم الديني", CallbackData: "menu:cat:6"},
+			},
+			{
+				{Text: "07 | الأدوات المميزة (ويكي / طقس / إيميل)", CallbackData: "menu:cat:7"},
 			},
 		},
 	}
 }
 
-func backToMenuKeyboard() *InlineKeyboardMarkup {
-	return &InlineKeyboardMarkup{
-		InlineKeyboard: [][]InlineKeyboardButton{
-			{{Text: "رجوع للقائمة الرئيسية", CallbackData: "menu:home"}},
-		},
+func backToMenuKeyboard(extra ...[]InlineKeyboardButton) *InlineKeyboardMarkup {
+	rows := append([][]InlineKeyboardButton{}, extra...)
+	rows = append(rows, []InlineKeyboardButton{{Text: "رجوع للقائمة الرئيسية", CallbackData: "menu:home"}})
+	return &InlineKeyboardMarkup{InlineKeyboard: rows}
+}
+
+func categoryMenuKeyboard(cat string) *InlineKeyboardMarkup {
+	switch cat {
+	case "5":
+		return backToMenuKeyboard([]InlineKeyboardButton{
+			{Text: "ابدأ لعبة أكيناتور الآن", CallbackData: "aki:start"},
+		})
+	case "6":
+		return backToMenuKeyboard(
+			[]InlineKeyboardButton{
+				{Text: "تصفح القرآن (30 جزء PDF)", CallbackData: "menu:quran:1"},
+				{Text: "حديث عشوائي", CallbackData: "hadith:rand"},
+			},
+			[]InlineKeyboardButton{
+				{Text: "أسماء الله الحسنى", CallbackData: "menu:asma"},
+			},
+		)
+	default:
+		return backToMenuKeyboard()
 	}
 }
 
 func categoryMenuText(cat string) string {
 	switch cat {
 	case "1":
-		return `<b>[ 01 ] الميديا والتحميل</b>
+		return `<b>[ 01 ] الميديا وبنتريست</b>
 ━━━━━━━━━━━━━━━━━━━━━━
-• <code>/dl</code> [رابط أو اسم] — تحميل فيديو (يوتيوب / تيك توك / انستا)
-• <code>/song</code> [اسم أو رابط] — تحميل مقطع صوتي MP3
-• <code>/lyrics</code> [اسم الأغنية] — كلمات الأغنية مع الغلاف
-• <code>/shazam</code> — معرفة اسم الأغنية (بالرد على صوت أو فيديو)
-• <code>/mp3</code> — تحويل فيديو إلى MP3 (بالرد)
-• <code>/mutevid</code> — كتم صوت الفيديو (بالرد)
-• <code>/karaoke</code> / <code>/acapella</code> — عزل اللحن أو صوت المغني (بالرد)
-━━━━━━━━━━━━━━━━━━━━━━
-<i>أوامر مختصرة: .تحميل / .اغنية / .ليركس / .اسم الاغنية / .mp3 / .كاريوكي / .اكابيلا</i>`
+• <code>.تحميل</code> / <code>/dl</code> [رابط أو اسم] — تحميل فيديو (يوتيوب / تيك توك / انستا)
+• <code>.mp3</code> / <code>/mp3</code> — تحويل فيديو إلى ملف صوتي MP3 (بالرد)
+• <code>.بينتريست</code> / <code>/pin</code> [بحث] [العدد] — بحث تفاعلي بالأزرار (Icons / Banner / Wallpaper / Matching تطقيم 2-5 / GIF / Video)
+• <code>.تطقيم</code> / <code>/match</code> [بحث] [2-5] — تطقيمات مباشرة في ألبوم واحد
+━━━━━━━━━━━━━━━━━━━━━━`
 	case "2":
-		return `<b>[ 02 ] بينتريست والتطقيم</b>
+		return `<b>[ 02 ] المانجا والكتب والروايات</b>
 ━━━━━━━━━━━━━━━━━━━━━━
-• <code>/pin</code> [بحث] [العدد] — بحث تفاعلي بالأزرار (Icons / Banner / Wallpaper / Matching / GIF / Video)
-• <code>/match</code> [بحث] [2-5] — تطقيمات مجمعة في ألبوم واحد
-• <code>/foryou</code> — مقترحات صور عشوائية
-━━━━━━━━━━━━━━━━━━━━━━
-<i>مثال: <code>/pin anime 4</code> ثم اختر Matching ثم اختر عدد الأشخاص (2-5).</i>`
+• <code>.مانجا</code> / <code>/manga</code> [اسم] — بحث وقراءة الفصول PDF بالأزرار
+• <code>.مانهوا</code> / <code>/manhwa</code> [اسم] — بحث وقراءة المانهوا PDF
+• <code>.كتاب</code> / <code>/book</code> [اسم] — البحث وتحميل الكتب PDF
+• <code>.رواية</code> / <code>/novel</code> [اسم] — البحث وتحميل الروايات PDF
+━━━━━━━━━━━━━━━━━━━━━━`
 	case "3":
-		return `<b>[ 03 ] القرآن والتفسير والأنمي</b>
+		return `<b>[ 03 ] الملصقات والحزم والخطوط</b>
 ━━━━━━━━━━━━━━━━━━━━━━
-• <code>/quran</code> — تصفح الـ 30 جزء والسور وتحميل PDF بالأزرار
-• <code>/surah</code> [اسم السورة] — تحميل السورة PDF مباشرة
-• <code>/tafsir</code> [السورة] [الآية] — التفسير الميسر لآية أو سورة
-• <code>/asma</code> — أسماء الله الحسنى ومعانيها
-• <code>/seerah</code> [حدث] — السيرة النبوية والغزوات
-• <code>/whoanime</code> — معرفة الأنمي والحلقة والدقيقة (بالرد على صورة)
-• <code>/whomanga</code> — معرفة المانجا من لقطة (بالرد على صورة)
-━━━━━━━━━━━━━━━━━━━━━━
-<i>أوامر مختصرة: .قران / .سورة / .تفسير / .اسماء الله / .سيرة / .اسم انمي / .اسم مانجا</i>`
+• <code>.ملصق</code> / <code>/sticker</code> — تحويل صورة أو GIF إلى ملصق
+• <code>.ملصق دائري</code> / <code>/circlesticker</code> — قص الصورة بشكل دائري وتحويلها لملصق
+• <code>.ملصق شفاف</code> / <code>/nobgsticker</code> — إزالة الخلفية الموحدة وتحويلها لملصق شفاف
+• <code>.لصورة</code> / <code>/toimg</code> — تحويل الملصق إلى صورة (بالرد)
+• <code>.عمل حزمة</code> / <code>/newpack</code> [اسم] — إنشاء حزمة ملصقات تليجرام رسمية وإضافة الصور/الملصقات لها
+• <code>.انهاء الحزمة</code> / <code>/finishpack</code> — إنهاء الحزمة الحالية
+• <code>.زرف</code> / <code>.سرقة</code> — إضافة ملصق مباشرة لحزمتك النشطة
+• <code>.بيكسل ارت</code> / <code>/pixel</code> [دقة] — تحويل الصورة إلى Pixel Art
+• <code>.سكيتش</code> / <code>/sketch</code> — تحويل الصورة إلى رسم بالقلم الرصاص
+• <code>.قائمة الخطوط</code> / <code>.خط</code> [رقم] [نص] — زخرفة النصوص الإنجليزية
+━━━━━━━━━━━━━━━━━━━━━━`
 	case "4":
-		return `<b>[ 04 ] الصوتيات والصور والروابط</b>
+		return `<b>[ 04 ] الروابط و QR</b>
 ━━━━━━━━━━━━━━━━━━━━━━
-• <code>/tts</code> [نص] — تحويل النص إلى رسالة صوتية
-• <code>/stt</code> — تفريغ الصوت أو الفيديو إلى نص (بالرد)
-• <code>/tr</code> [لغة] [نص] — ترجمة فورية (مثال: <code>/tr en مرحبا</code>)
-• <code>/sticker</code> — تحويل صورة إلى ملصق تليجرام
-• <code>/pixel</code> [دقة] — تحويل الصورة إلى Pixel Art (بالرد)
-• <code>/sketch</code> — تحويل الصورة إلى رسم بالقلم الرصاص (بالرد)
-• <code>/pdf</code> — تحويل صورة إلى PDF (بالرد)
-• <code>/qr</code> [نص] / <code>/unqr</code> — إنشاء وقراءة QR
-• <code>/short</code> [رابط] — اختصار رابط طويل
-• <code>/unshort</code> [رابط] — كشف الوجهة الحقيقية للرابط
-• <code>/check</code> [رابط] — فحص أمان الرابط والتحويلات
+• <code>.qr</code> / <code>/qr</code> [نص أو رابط] — إنشاء رمز QR
+• <code>.فك qr</code> / <code>/unqr</code> — قراءة رمز QR من صورة (بالرد)
+• <code>.فحص</code> / <code>/check</code> [رابط] — فحص أمان الرابط وشهادة SSL والتحويلات
+• <code>.اختصار</code> / <code>/short</code> [رابط] — اختصار الروابط الطويلة
+• <code>.فك اختصار</code> / <code>/unshort</code> [رابط] — كشف الوجهة الحقيقية للرابط المختصر
 ━━━━━━━━━━━━━━━━━━━━━━`
 	case "5":
-		return `<b>[ 05 ] الأدوات العامة والمعلومات</b>
+		return `<b>[ 05 ] الألعاب — أكيناتور</b>
 ━━━━━━━━━━━━━━━━━━━━━━
-• <code>/wiki</code> [موضوع] — ملخص ويكيبيديا مع الصورة والرابط
-• <code>/weather</code> [مدينة] — حالة الطقس بالتفصيل
-• <code>/prayer</code> [مدينة] — مواقيت الصلاة لليوم
-• <code>/time</code> [مدينة] — الوقت الحالي والتاريخ
-• <code>/fonts</code> / <code>/font</code> [رقم] [نص] — زخرفة النصوص الإنجليزية
-• <code>/tempmail</code> — إنشاء بريد إلكتروني مؤقت
+• <code>.اكيناتور</code> / <code>/akinator</code> — لعبة تخمين الشخصيات التفاعلية بالأزرار
+
+اضغط الزر بالأسفل للبدء فوراً:
+━━━━━━━━━━━━━━━━━━━━━━`
+	case "6":
+		return `<b>[ 06 ] القسم الديني</b>
 ━━━━━━━━━━━━━━━━━━━━━━
-<i>أوامر مختصرة: .ويكيبيديا / .طقس / .مواعيد صلاة / .توقيت / .ايميل / .خط</i>`
+• <code>.قران</code> / <code>/quran</code> — تصفح الـ 30 جزء والسور وتحميل PDF بالأزرار
+• <code>.سورة</code> / <code>/surah</code> [اسم السورة] — تحميل أي سورة PDF مباشرة
+• <code>.تفسير</code> / <code>/tafsir</code> [السورة] [الآية] — التفسير الميسر
+• <code>.اسماء الله</code> / <code>/asma</code> — أسماء الله الحسنى ومعانيها
+• <code>.حديث</code> / <code>/hadith</code> — حديث شريف مع الشرح (عشوائي أو برقم القسم)
+• <code>.قائمة الاحاديث</code> — عرض أقسام الأحاديث
+• <code>.مواعيد صلاة</code> / <code>/prayer</code> [مدينة] — مواقيت الصلاة
+━━━━━━━━━━━━━━━━━━━━━━`
+	case "7":
+		return `<b>[ 07 ] الأدوات المميزة</b>
+━━━━━━━━━━━━━━━━━━━━━━
+• <code>.ويكيبيديا</code> / <code>/wiki</code> [موضوع] — ملخص موسوعي مفصل مع صورة عالية الدقة وأزرار المقالات المشابهة
+• <code>.طقس</code> / <code>/weather</code> [مدينة] — حالة الطقس والحرارة والرياح والرطوبة
+• <code>.ايميل</code> / <code>/tempmail</code> — إنشاء بريد إلكتروني مؤقت مع زر تحديث صندوق الوارد وقراءة رسائل التفعيل
+━━━━━━━━━━━━━━━━━━━━━━`
 	default:
 		return mainMenuText()
 	}
@@ -150,12 +179,42 @@ func pinMatchPeopleKeyboard(sessionID string) *InlineKeyboardMarkup {
 	}
 }
 
+func akiQuestionKeyboard(guessing bool) *InlineKeyboardMarkup {
+	if guessing {
+		return &InlineKeyboardMarkup{
+			InlineKeyboard: [][]InlineKeyboardButton{
+				{
+					{Text: "نعم، إجابة صحيحة", CallbackData: "aki:guess:yes"},
+					{Text: "لا، أكمل الأسئلة", CallbackData: "aki:guess:no"},
+				},
+				{
+					{Text: "إنهاء اللعبة", CallbackData: "aki:stop"},
+				},
+			},
+		}
+	}
+	return &InlineKeyboardMarkup{
+		InlineKeyboard: [][]InlineKeyboardButton{
+			{
+				{Text: "نعم", CallbackData: "aki:ans:0"},
+				{Text: "لا", CallbackData: "aki:ans:1"},
+			},
+			{
+				{Text: "لا أعلم", CallbackData: "aki:ans:2"},
+				{Text: "من المحتمل", CallbackData: "aki:ans:3"},
+				{Text: "الظاهر لا", CallbackData: "aki:ans:4"},
+			},
+			{
+				{Text: "إنهاء اللعبة", CallbackData: "aki:stop"},
+			},
+		},
+	}
+}
+
 func quranJuzKeyboard(page int) *InlineKeyboardMarkup {
-	start := 1
-	end := 15
+	start, end := 1, 15
 	if page == 2 {
-		start = 16
-		end = 30
+		start, end = 16, 30
 	}
 	var rows [][]InlineKeyboardButton
 	var row []InlineKeyboardButton
@@ -172,7 +231,7 @@ func quranJuzKeyboard(page int) *InlineKeyboardMarkup {
 	if len(row) > 0 {
 		rows = append(rows, row)
 	}
-	nav := []InlineKeyboardButton{}
+	var nav []InlineKeyboardButton
 	if page == 1 {
 		nav = append(nav, InlineKeyboardButton{Text: "الأجزاء 16 - 30", CallbackData: "menu:quran:2"})
 	} else {

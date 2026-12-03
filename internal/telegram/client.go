@@ -208,6 +208,88 @@ func (c *Client) SetMyCommands(cmds []BotCommand) error {
 	return err
 }
 
+func (c *Client) GetMeUsername() (string, error) {
+	res, err := c.postJSON("getMe", map[string]interface{}{})
+	if err != nil {
+		return "", err
+	}
+	var u User
+	if err := json.Unmarshal(res, &u); err != nil {
+		return "", err
+	}
+	return u.Username, nil
+}
+
+func (c *Client) postStickerMultipart(method string, fields map[string]string, fileField, filename string, fileBytes []byte) error {
+	return c.postMultipart(method, fields, fileField, filename, fileBytes)
+}
+
+func (c *Client) CreateNewStickerSet(userID int64, name, title string, png512 []byte) error {
+	stickerMeta, _ := json.Marshal(map[string]interface{}{
+		"sticker":    "attach://sticker_file",
+		"format":     "static",
+		"emoji_list": []string{"⭐"},
+	})
+	fields := map[string]string{
+		"user_id": strconv.FormatInt(userID, 10),
+		"name":    name,
+		"title":   title,
+		"sticker": string(stickerMeta),
+	}
+	return c.postStickerMultipart("createNewStickerSet", fields, "sticker_file", "sticker.png", png512)
+}
+
+func (c *Client) AddStickerToSet(userID int64, name string, png512 []byte) error {
+	stickerMeta, _ := json.Marshal(map[string]interface{}{
+		"sticker":    "attach://sticker_file",
+		"format":     "static",
+		"emoji_list": []string{"⭐"},
+	})
+	fields := map[string]string{
+		"user_id": strconv.FormatInt(userID, 10),
+		"name":    name,
+		"sticker": string(stickerMeta),
+	}
+	return c.postStickerMultipart("addStickerToSet", fields, "sticker_file", "sticker.png", png512)
+}
+
+func (c *Client) DeleteMessage(chatID, msgID int64) error {
+	_, err := c.postJSON("deleteMessage", map[string]interface{}{"chat_id": chatID, "message_id": msgID})
+	return err
+}
+
+func (c *Client) BanChatMember(chatID, userID int64) error {
+	_, err := c.postJSON("banChatMember", map[string]interface{}{"chat_id": chatID, "user_id": userID})
+	return err
+}
+
+func (c *Client) RestrictChatMemberSend(chatID, userID int64, canSend bool) error {
+	_, err := c.postJSON("restrictChatMember", map[string]interface{}{
+		"chat_id": chatID,
+		"user_id": userID,
+		"permissions": map[string]bool{
+			"can_send_messages":         canSend,
+			"can_send_audios":           canSend,
+			"can_send_documents":        canSend,
+			"can_send_photos":           canSend,
+			"can_send_videos":           canSend,
+			"can_send_other_messages":   canSend,
+			"can_add_web_page_previews": canSend,
+		},
+	})
+	return err
+}
+
+func (c *Client) ExportChatInviteLink(chatID int64) (string, error) {
+	res, err := c.postJSON("exportChatInviteLink", map[string]interface{}{"chat_id": chatID})
+	if err != nil {
+		return "", err
+	}
+	var link string
+	_ = json.Unmarshal(res, &link)
+	return link, nil
+}
+
 func (c *Client) SendMessage(chatID, replyToID int64, text string, markup *InlineKeyboardMarkup) error {
 	payload := map[string]interface{}{
 		"chat_id":                  chatID,

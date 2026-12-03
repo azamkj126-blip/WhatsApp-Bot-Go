@@ -6,12 +6,18 @@ import (
 	"encoding/json"
 	"fmt"
 	"image"
+	"image/color"
 	"image/jpeg"
 	"image/png"
+	"io"
+	"math"
+	"math/rand"
+	"mime/multipart"
 	"net/http"
 	"net/url"
 	"os"
 	"os/exec"
+	"runtime/debug"
 	"strconv"
 	"strings"
 	"time"
@@ -19,6 +25,9 @@ import (
 	"github.com/bregydoc/gtranslate"
 	"github.com/jung-kurt/gofpdf"
 	qrcode "github.com/skip2/go-qrcode"
+	xdraw "golang.org/x/image/draw"
+	"golang.org/x/image/webp"
+	"whatsapp-bot/internal/stickers"
 )
 
 // QuranSurahItem describes a Surah entry for Telegram menus.
@@ -742,4 +751,815 @@ func CreateTempMailClean() (string, string, error) {
 		return "", "", fmt.Errorf("تعذر تفعيل البريد المؤقت")
 	}
 	return addr, tokData.Token, nil
+}
+
+// CheckTempMailInboxClean fetches the latest emails in a mail.tm temporary inbox without emojis.
+func CheckTempMailInboxClean(token string) (string, error) {
+	req, err := http.NewRequest("GET", "https://api.mail.tm/messages", nil)
+	if err != nil {
+		return "", err
+	}
+	req.Header.Set("Authorization", "Bearer "+token)
+	client := &http.Client{Timeout: 10 * time.Second}
+	resp, err := client.Do(req)
+	if err != nil {
+		return "", err
+	}
+	defer resp.Body.Close()
+
+	var listResp mailTmMessagesResp
+	if err := json.NewDecoder(resp.Body).Decode(&listResp); err != nil {
+		return "", err
+	}
+	if len(listResp.Members) == 0 {
+		return "صندوق الوارد فارغ حالياً. انتظر بضع ثوانٍ واضغط تحديث.", nil
+	}
+
+	var sb strings.Builder
+	sb.WriteString(fmt.Sprintf("[ صندوق الوارد (%d رسائل) ]\n----------------------\n", len(listResp.Members)))
+	for i, m := range listResp.Members {
+		if i >= 5 {
+			break
+		}
+		body := m.Intro
+		detReq, _ := http.NewRequest("GET", "https://api.mail.tm/messages/"+m.ID, nil)
+		detReq.Header.Set("Authorization", "Bearer "+token)
+		if dResp, dErr := client.Do(detReq); dErr == nil {
+			var detail mailTmMessageDetail
+			if json.NewDecoder(dResp.Body).Decode(&detail) == nil && strings.TrimSpace(detail.Text) != "" {
+				body = strings.TrimSpace(detail.Text)
+			}
+			dResp.Body.Close()
+		}
+		if len([]rune(body)) > 400 {
+			body = string([]rune(body)[:400]) + "..."
+		}
+		from := m.From.Address
+		if m.From.Name != "" {
+			from = m.From.Name + " (" + m.From.Address + ")"
+		}
+		sb.WriteString(fmt.Sprintf("%d. من: %s\nالموضوع: %s\n%s\n\n", i+1, from, m.Subject, body))
+	}
+	return strings.TrimSpace(sb.String()), nil
+}
+
+// WikiCandidate represents an alternative Wikipedia article match.
+type WikiCandidate struct {
+	Title string
+	Lang  string
+}
+
+// WikiRichResult holds detailed Wikipedia article info plus high-res image and related article titles.
+type WikiRichResult struct {
+	Title        string
+	Lang         string
+	Extract      string
+	PageURL      string
+	ThumbURL     string
+	Alternatives []WikiCandidate
+}
+
+// FetchWikiRich searches Arabic then English Wikipedia with up to 5 candidates, skips disambiguation stubs, and fetches a rich extract.
+func FetchWikiRich(query, forceLang, exactTitle string) (*WikiRichResult, error) {
+	tryLang := func(lang, q, directTitle string) (*WikiRichResult, error) {
+		chosenTitle := directTitle
+		var alts []WikiCandidate
+		if chosenTitle == "" {
+			u := fmt.Sprintf("https://%s.wikipedia.org/w/api.php?action=query&list=search&srsearch=%s&srlimit=5&format=json", lang, url.QueryEscape(q))
+			req, _ := http.NewRequest("GET", u, nil)
+			req.Header.Set("User-Agent", "BaymaxBot-Wiki/2.0")
+			resp, err := wikiHTTP.Do(req)
+			if err != nil {
+				return nil, err
+			}
+			var sr struct {
+				Query struct {
+					Search []struct {
+						Title   string `json:"title"`
+						Snippet string `json:"snippet"`
+					} `json:"search"`
+				} `json:"query"`
+			}
+			_ = json.NewDecoder(resp.Body).Decode(&sr)
+			resp.Body.Close()
+			if len(sr.Query.Search) == 0 {
+				return nil, fmt.Errorf("not found")
+			}
+			for _, item := range sr.Query.Search {
+				low := strings.ToLower(item.Title + " " + item.Snippet)
+				isDisambig := strings.Contains(item.Title, "(توضيح)") || strings.Contains(low, "(disambiguation)") || strings.Contains(low, "قد يقصد")
+				if chosenTitle == "" && !isDisambig {
+					chosenTitle = item.Title
+				} else if item.Title != chosenTitle {
+					alts = append(alts, WikiCandidate{Title: item.Title, Lang: lang})
+				}
+			}
+			if chosenTitle == "" {
+				chosenTitle = sr.Query.Search[0].Title
+			}
+		}
+
+		apiURL := fmt.Sprintf("https://%s.wikipedia.org/w/api.php?action=query&prop=extracts|pageimages|info&inprop=url&exintro=1&explaintext=1&exchars=1600&pithumbsize=1000&redirects=1&titles=%s&format=json", lang, url.QueryEscape(chosenTitle))
+		req, _ := http.NewRequest("GET", apiURL, nil)
+		req.Header.Set("User-Agent", "BaymaxBot-Wiki/2.0")
+		resp, err := wikiHTTP.Do(req)
+		if err != nil {
+			return nil, err
+		}
+		defer resp.Body.Close()
+
+		var pr struct {
+			Query struct {
+				Pages map[string]struct {
+					Title     string `json:"title"`
+					Extract   string `json:"extract"`
+					FullURL   string `json:"fullurl"`
+					Thumbnail struct {
+						Source string `json:"source"`
+					} `json:"thumbnail"`
+				} `json:"pages"`
+			} `json:"query"`
+		}
+		if err := json.NewDecoder(resp.Body).Decode(&pr); err != nil {
+			return nil, err
+		}
+		for pageID, p := range pr.Query.Pages {
+			if pageID == "-1" || strings.TrimSpace(p.Extract) == "" {
+				continue
+			}
+			extract := strings.TrimSpace(p.Extract)
+			if lang == "en" {
+				if tr := translateSafe(extract, "ar"); tr != "" {
+					extract = tr
+				}
+			}
+			return &WikiRichResult{
+				Title:        p.Title,
+				Lang:         lang,
+				Extract:      extract,
+				PageURL:      p.FullURL,
+				ThumbURL:     p.Thumbnail.Source,
+				Alternatives: alts,
+			}, nil
+		}
+		return nil, fmt.Errorf("empty page")
+	}
+
+	if exactTitle != "" && forceLang != "" {
+		return tryLang(forceLang, exactTitle, exactTitle)
+	}
+	if res, err := tryLang("ar", query, ""); err == nil {
+		return res, nil
+	}
+	if res, err := tryLang("en", query, ""); err == nil {
+		return res, nil
+	}
+	return nil, fmt.Errorf("لم يتم العثور على مقالة مناسبة في ويكيبيديا")
+}
+
+// decodeImageFlexible decodes JPEG/PNG/GIF/WEBP images cleanly.
+func decodeImageFlexible(raw []byte) (image.Image, error) {
+	if img, _, err := image.Decode(bytes.NewReader(raw)); err == nil {
+		return img, nil
+	}
+	return webp.Decode(bytes.NewReader(raw))
+}
+
+// fit512Transparent scales an image to fit within 512x512 preserving aspect ratio on transparent RGBA.
+func fit512Transparent(src image.Image) *image.RGBA {
+	b := src.Bounds()
+	w, h := b.Dx(), b.Dy()
+	nw, nh := 512, 512
+	if w >= h && w > 0 {
+		nh = int(math.Max(1, math.Round(float64(h)*512.0/float64(w))))
+	} else if h > 0 {
+		nw = int(math.Max(1, math.Round(float64(w)*512.0/float64(h))))
+	}
+	dst := image.NewRGBA(image.Rect(0, 0, nw, nh))
+	xdraw.CatmullRom.Scale(dst, dst.Bounds(), src, b, xdraw.Over, nil)
+	return dst
+}
+
+// StickerPackPNG512 encodes any image/sticker bytes to a <=512px PNG valid for Telegram Sticker Sets.
+func StickerPackPNG512(raw []byte) ([]byte, error) {
+	img, err := decodeImageFlexible(raw)
+	if err != nil {
+		return nil, err
+	}
+	rgba := fit512Transparent(img)
+	var buf bytes.Buffer
+	if err := png.Encode(&buf, rgba); err != nil {
+		return nil, err
+	}
+	return buf.Bytes(), nil
+}
+
+// StickerToPNGBytes converts a Telegram/WhatsApp sticker (.webp/png/jpg) to PNG photo bytes.
+func StickerToPNGBytes(raw []byte) ([]byte, error) {
+	img, err := decodeImageFlexible(raw)
+	if err != nil {
+		return nil, err
+	}
+	var buf bytes.Buffer
+	if err := png.Encode(&buf, img); err != nil {
+		return nil, err
+	}
+	return buf.Bytes(), nil
+}
+
+// CircleStickerBytes crops an image to a smooth 512x512 circle and encodes WebP sticker bytes.
+func CircleStickerBytes(raw []byte) ([]byte, error) {
+	img, err := decodeImageFlexible(raw)
+	if err != nil {
+		return nil, err
+	}
+	b := img.Bounds()
+	side := b.Dx()
+	if b.Dy() < side {
+		side = b.Dy()
+	}
+	sx := b.Min.X + (b.Dx()-side)/2
+	sy := b.Min.Y + (b.Dy()-side)/2
+	cropRect := image.Rect(sx, sy, sx+side, sy+side)
+
+	scaled := image.NewRGBA(image.Rect(0, 0, 512, 512))
+	xdraw.CatmullRom.Scale(scaled, scaled.Bounds(), img, cropRect, xdraw.Over, nil)
+
+	const center = 255.5
+	const radius = 252.0
+	for y := 0; y < 512; y++ {
+		for x := 0; x < 512; x++ {
+			dx := float64(x) - center
+			dy := float64(y) - center
+			dist := math.Sqrt(dx*dx + dy*dy)
+			if dist > radius+1.5 {
+				scaled.SetRGBA(x, y, color.RGBA{})
+			} else if dist > radius-0.5 {
+				alphaScale := 1.0 - (dist-(radius-0.5))/2.0
+				if alphaScale < 0 {
+					alphaScale = 0
+				}
+				c := scaled.RGBAAt(x, y)
+				c.A = uint8(float64(c.A) * alphaScale)
+				scaled.SetRGBA(x, y, c)
+			}
+		}
+	}
+	var pngBuf bytes.Buffer
+	if err := png.Encode(&pngBuf, scaled); err != nil {
+		return nil, err
+	}
+	return stickers.GenerateSticker(pngBuf.Bytes(), false, "BAYMAX", "Circle")
+}
+
+// TransparentBGStickerBytes flood-fills matching border background color to transparent alpha and produces a WebP sticker.
+func TransparentBGStickerBytes(raw []byte) ([]byte, error) {
+	img, err := decodeImageFlexible(raw)
+	if err != nil {
+		return nil, err
+	}
+	rgba := fit512Transparent(img)
+	b := rgba.Bounds()
+	w, h := b.Dx(), b.Dy()
+	if w < 4 || h < 4 {
+		return nil, fmt.Errorf("صورة صغيرة جداً")
+	}
+
+	// Sample 4 corners to detect dominant uniform background
+	corners := [4]color.RGBA{
+		rgba.RGBAAt(0, 0),
+		rgba.RGBAAt(w-1, 0),
+		rgba.RGBAAt(0, h-1),
+		rgba.RGBAAt(w-1, h-1),
+	}
+	var sumR, sumG, sumB int
+	for _, c := range corners {
+		sumR += int(c.R)
+		sumG += int(c.G)
+		sumB += int(c.B)
+	}
+	bgR, bgG, bgB := sumR/4, sumG/4, sumB/4
+
+	visited := make([]bool, w*h)
+	queue := make([]int, 0, w*4)
+	pushIfMatch := func(x, y int) {
+		if x < 0 || x >= w || y < 0 || y >= h {
+			return
+		}
+		idx := y*w + x
+		if visited[idx] {
+			return
+		}
+		c := rgba.RGBAAt(x, y)
+		dr := int(c.R) - bgR
+		dg := int(c.G) - bgG
+		db := int(c.B) - bgB
+		dist := math.Sqrt(float64(dr*dr + dg*dg + db*db))
+		if dist <= 52.0 {
+			visited[idx] = true
+			queue = append(queue, idx)
+		}
+	}
+
+	for x := 0; x < w; x++ {
+		pushIfMatch(x, 0)
+		pushIfMatch(x, h-1)
+	}
+	for y := 0; y < h; y++ {
+		pushIfMatch(0, y)
+		pushIfMatch(w-1, y)
+	}
+	for head := 0; head < len(queue); head++ {
+		idx := queue[head]
+		x, y := idx%w, idx/w
+		rgba.SetRGBA(x, y, color.RGBA{})
+		pushIfMatch(x+1, y)
+		pushIfMatch(x-1, y)
+		pushIfMatch(x, y+1)
+		pushIfMatch(x, y-1)
+	}
+
+	var pngBuf bytes.Buffer
+	if err := png.Encode(&pngBuf, rgba); err != nil {
+		return nil, err
+	}
+	return stickers.GenerateSticker(pngBuf.Bytes(), false, "BAYMAX", "Cutout")
+}
+
+// MangaCandidate represents a Manga/Manhwa search result for Telegram.
+type MangaCandidate struct {
+	ID     string
+	Title  string
+	Status string
+	Year   int
+}
+
+// MangaChapterCandidate represents a chapter entry with backup scanlations.
+type MangaChapterCandidate struct {
+	ID        string
+	BackupIDs []string
+	Chapter   string
+	Title     string
+	Lang      string
+	Pages     int
+}
+
+// SearchMangaListClean queries MangaDex for Manga/Manhwa results.
+func SearchMangaListClean(query string) ([]MangaCandidate, error) {
+	apiURL := fmt.Sprintf(
+		"https://api.mangadex.org/manga?title=%s&limit=8&hasAvailableChapters=true&availableTranslatedLanguage%%5B%%5D=en&availableTranslatedLanguage%%5B%%5D=ar&contentRating%%5B%%5D=safe&contentRating%%5B%%5D=suggestive&order%%5BfollowedCount%%5D=desc",
+		url.QueryEscape(query),
+	)
+	resp, err := mangaHTTP.Get(apiURL)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	var parsed struct {
+		Data []struct {
+			ID         string `json:"id"`
+			Attributes struct {
+				Title     map[string]string   `json:"title"`
+				AltTitles []map[string]string `json:"altTitles"`
+				Status    string              `json:"status"`
+				Year      int                 `json:"year"`
+			} `json:"attributes"`
+		} `json:"data"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&parsed); err != nil || len(parsed.Data) == 0 {
+		return nil, fmt.Errorf("لم يتم العثور على مانجا بهذا الاسم")
+	}
+	var out []MangaCandidate
+	for _, d := range parsed.Data {
+		out = append(out, MangaCandidate{
+			ID:     d.ID,
+			Title:  pickMangaTitle(d.Attributes),
+			Status: d.Attributes.Status,
+			Year:   d.Attributes.Year,
+		})
+	}
+	return out, nil
+}
+
+// FetchMangaChaptersClean fetches available AR/EN chapters for a MangaDex ID.
+func FetchMangaChaptersClean(mangaID string) ([]MangaChapterCandidate, error) {
+	var all []mangaChapter
+	offset := 0
+	for offset < 1000 {
+		apiURL := fmt.Sprintf(
+			"https://api.mangadex.org/manga/%s/feed?translatedLanguage%%5B%%5D=ar&translatedLanguage%%5B%%5D=en&order%%5Bchapter%%5D=desc&limit=500&offset=%d&contentRating%%5B%%5D=safe&contentRating%%5B%%5D=suggestive",
+			mangaID, offset,
+		)
+		resp, err := mangaHTTP.Get(apiURL)
+		if err != nil {
+			break
+		}
+		var feed struct {
+			Total int `json:"total"`
+			Data  []struct {
+				ID         string `json:"id"`
+				Attributes struct {
+					Chapter       string  `json:"chapter"`
+					Title         string  `json:"title"`
+					Lang          string  `json:"translatedLanguage"`
+					Pages         int     `json:"pages"`
+					ExternalURL   *string `json:"externalUrl"`
+					IsUnavailable bool    `json:"isUnavailable"`
+				} `json:"attributes"`
+			} `json:"data"`
+		}
+		decErr := json.NewDecoder(resp.Body).Decode(&feed)
+		resp.Body.Close()
+		if decErr != nil || len(feed.Data) == 0 {
+			break
+		}
+		for _, c := range feed.Data {
+			if c.Attributes.Pages <= 0 || c.Attributes.IsUnavailable || (c.Attributes.ExternalURL != nil && *c.Attributes.ExternalURL != "") {
+				continue
+			}
+			chNum := strings.TrimSpace(c.Attributes.Chapter)
+			if chNum == "" {
+				chNum = "0"
+			}
+			ord, _ := strconv.ParseFloat(chNum, 64)
+			all = append(all, mangaChapter{
+				ID: c.ID, Chapter: chNum, Title: strings.TrimSpace(c.Attributes.Title),
+				Lang: c.Attributes.Lang, Pages: c.Attributes.Pages, Order: ord,
+			})
+		}
+		offset += len(feed.Data)
+		if offset >= feed.Total {
+			break
+		}
+	}
+	if len(all) == 0 {
+		return nil, fmt.Errorf("لا توجد فصول متاحة لهذه المانجا")
+	}
+	entries := groupChaptersByLanguage(all)
+	var out []MangaChapterCandidate
+	for _, e := range entries {
+		ch := e.preferred()
+		if ch == nil {
+			continue
+		}
+		out = append(out, MangaChapterCandidate{
+			ID: ch.ID, BackupIDs: ch.BackupIDs, Chapter: ch.Chapter,
+			Title: ch.Title, Lang: ch.Lang, Pages: ch.Pages,
+		})
+	}
+	return out, nil
+}
+
+// BuildMangaChapterPDFBytes downloads chapter pages and builds a PDF document.
+func BuildMangaChapterPDFBytes(mangaTitle string, ch MangaChapterCandidate) ([]byte, string, error) {
+	defer debug.FreeOSMemory()
+	candidateIDs := append([]string{ch.ID}, ch.BackupIDs...)
+	atHome, err := fetchAtHomeServer(candidateIDs)
+	if err != nil {
+		return nil, "", fmt.Errorf("تعذر جلب سيرفر صور الفصل")
+	}
+	pages, err := downloadMangaPages(atHome.BaseURL, atHome.Chapter.Hash, atHome.Chapter.Data, false)
+	if err != nil && len(atHome.Chapter.DataSaver) > 0 {
+		pages, err = downloadMangaPages(atHome.BaseURL, atHome.Chapter.Hash, atHome.Chapter.DataSaver, true)
+	}
+	if err != nil {
+		return nil, "", fmt.Errorf("فشل تحميل صفحات الفصل")
+	}
+	pdfBytes, err := buildMangaPDF(pages)
+	pages = nil
+	debug.FreeOSMemory()
+	if (err != nil || len(pdfBytes) > 48*1024*1024) && len(atHome.Chapter.DataSaver) > 0 {
+		if dsPages, dsErr := downloadMangaPages(atHome.BaseURL, atHome.Chapter.Hash, atHome.Chapter.DataSaver, true); dsErr == nil {
+			if dsPDF, bErr := buildMangaPDF(dsPages); bErr == nil {
+				pdfBytes = dsPDF
+				err = nil
+			}
+			dsPages = nil
+			debug.FreeOSMemory()
+		}
+	}
+	if err != nil || len(pdfBytes) == 0 {
+		return nil, "", fmt.Errorf("فشل تجميع الفصل في ملف PDF")
+	}
+	safe := strings.ReplaceAll(mangaTitle, "/", "-")
+	if safe == "" {
+		safe = "Manga"
+	}
+	return pdfBytes, fmt.Sprintf("%s_Ch_%s_%s.pdf", safe, ch.Chapter, strings.ToUpper(ch.Lang)), nil
+}
+
+// NovelCandidate represents an Archive.org PDF book/novel search result.
+type NovelCandidate struct {
+	Identifier string
+	Title      string
+	Creator    string
+}
+
+// SearchNovelsListClean searches Archive.org for downloadable PDF books/novels.
+func SearchNovelsListClean(query string) ([]NovelCandidate, error) {
+	items, err := searchArchiveBooks(query)
+	if err != nil || len(items) == 0 {
+		return nil, fmt.Errorf("لم يتم العثور على كتب أو روايات PDF بهذا الاسم")
+	}
+	var out []NovelCandidate
+	for _, it := range items {
+		out = append(out, NovelCandidate{Identifier: it.Identifier, Title: it.Title, Creator: it.Creator})
+	}
+	return out, nil
+}
+
+// BuildNovelPDFBytes downloads a PDF book/novel up to 48MB from Archive.org.
+func BuildNovelPDFBytes(item NovelCandidate) ([]byte, string, error) {
+	defer debug.FreeOSMemory()
+	metaURL := fmt.Sprintf("https://archive.org/metadata/%s/files", url.PathEscape(item.Identifier))
+	resp, err := novelHTTP.Get(metaURL)
+	if err != nil {
+		return nil, "", fmt.Errorf("تعذر جلب ملفات الكتاب")
+	}
+	defer resp.Body.Close()
+
+	var meta struct {
+		Result []struct {
+			Name   string `json:"name"`
+			Size   string `json:"size"`
+			Source string `json:"source"`
+		} `json:"result"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&meta); err != nil {
+		return nil, "", err
+	}
+	const maxBytes = int64(48 * 1024 * 1024)
+	var bestName string
+	var bestScore int
+	for _, f := range meta.Result {
+		if !strings.HasSuffix(strings.ToLower(f.Name), ".pdf") {
+			continue
+		}
+		sz, _ := strconv.ParseInt(f.Size, 10, 64)
+		if sz > maxBytes {
+			continue
+		}
+		score := 1
+		if f.Source == "original" {
+			score += 10
+		}
+		if !strings.HasSuffix(strings.ToLower(f.Name), "_text.pdf") && !strings.HasSuffix(strings.ToLower(f.Name), "_bw.pdf") {
+			score += 5
+		}
+		if score > bestScore {
+			bestScore = score
+			bestName = f.Name
+		}
+	}
+	if bestName == "" {
+		return nil, "", fmt.Errorf("حجم الكتاب يتجاوز الحد المسموح (48MB) أو غير متوفر بصيغة PDF")
+	}
+	segs := strings.Split(bestName, "/")
+	for i, s := range segs {
+		segs[i] = url.PathEscape(s)
+	}
+	dlURL := fmt.Sprintf("https://archive.org/download/%s/%s", url.PathEscape(item.Identifier), strings.Join(segs, "/"))
+	dlResp, err := novelHTTP.Get(dlURL)
+	if err != nil || dlResp.StatusCode != 200 {
+		if dlResp != nil {
+			dlResp.Body.Close()
+		}
+		return nil, "", fmt.Errorf("فشل تحميل ملف الـ PDF")
+	}
+	defer dlResp.Body.Close()
+	pdfData, err := io.ReadAll(io.LimitReader(dlResp.Body, maxBytes+1))
+	if err != nil || int64(len(pdfData)) > maxBytes || len(pdfData) == 0 {
+		return nil, "", fmt.Errorf("فشل تحميل الملف أو تجاوز 48MB")
+	}
+	safe := strings.ReplaceAll(item.Title, "/", "-")
+	if len([]rune(safe)) > 60 {
+		safe = string([]rune(safe)[:60])
+	}
+	return pdfData, safe + ".pdf", nil
+}
+
+// AkiCleanState tracks an Akinator session for Telegram / Userbot.
+type AkiCleanState struct {
+	SessionID string
+	Step      int
+	Guessing  bool
+	Question  string
+	GuessName string
+	GuessDesc string
+	GuessImg  string
+}
+
+func akiPostForm(endpoint string, fields map[string]string) ([]byte, error) {
+	payload := &bytes.Buffer{}
+	w := multipart.NewWriter(payload)
+	for k, v := range fields {
+		_ = w.WriteField(k, v)
+	}
+	_ = w.Close()
+	req, err := http.NewRequest("POST", endpoint, payload)
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Content-Type", w.FormDataContentType())
+	req.Header.Set("Accept", "application/json")
+	req.Header.Set("User-Agent", "okhttp/5.4.0")
+	client := &http.Client{Timeout: 10 * time.Second}
+	resp, err := client.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	return io.ReadAll(resp.Body)
+}
+
+// StartAkinatorClean creates a new Akinator game session and returns the first question.
+func StartAkinatorClean() (*AkiCleanState, error) {
+	body, err := akiPostForm("https://srv17.akinator.com:9641/game/sessions", map[string]string{
+		"queue_prio":         "0",
+		"partner_id":         "413",
+		"device_id":          akiDeviceID,
+		"session_prio":       "0",
+		"sensitivity_mode":   "1",
+		"learning_mode":      "0",
+		"origin":             "US",
+		"ft_hard_constraint": "ETAT<>'AV'",
+	})
+	if err != nil {
+		return nil, err
+	}
+	var res struct {
+		Result struct {
+			SessionID       string `json:"sessionId"`
+			StepInformation struct {
+				Question string `json:"question"`
+			} `json:"stepInformation"`
+		} `json:"result"`
+	}
+	if err := json.Unmarshal(body, &res); err != nil || res.Result.SessionID == "" {
+		return nil, fmt.Errorf("سيرفر أكيناتور غير متاح حالياً")
+	}
+	return &AkiCleanState{
+		SessionID: res.Result.SessionID,
+		Step:      1,
+		Question:  res.Result.StepInformation.Question,
+	}, nil
+}
+
+// AnswerAkinatorClean submits an answer ("0".."4") and updates state with next question or character guess.
+func AnswerAkinatorClean(s *AkiCleanState, answerCode string) error {
+	body, err := akiPostForm(fmt.Sprintf("https://srv17.akinator.com:9641/game/sessions/%s/answer-question", s.SessionID), map[string]string{
+		"queue_prio": "0",
+		"step":       strconv.Itoa(s.Step),
+		"answer":     answerCode,
+	})
+	if err != nil {
+		return err
+	}
+	var res struct {
+		Result struct {
+			Question   string  `json:"question"`
+			Trouvitude float64 `json:"trouvitude"`
+		} `json:"result"`
+	}
+	if err := json.Unmarshal(body, &res); err != nil {
+		return fmt.Errorf("تعذر قراءة استجابة أكيناتور")
+	}
+	if res.Result.Trouvitude > 85.0 {
+		gBody, gErr := akiPostForm(fmt.Sprintf("https://srv17.akinator.com:9641/game/sessions/%s/set-and-get-toplist", s.SessionID), map[string]string{
+			"queue_prio":        "0",
+			"step":              strconv.Itoa(s.Step + 1),
+			"size":              "1",
+			"add_question_mode": "0",
+			"trappable_user":    "0",
+		})
+		if gErr == nil {
+			var gRes struct {
+				Result struct {
+					Objects []struct {
+						Name                string `json:"name"`
+						Description         string `json:"description"`
+						AbsolutePicturePath string `json:"absolutePicturePath"`
+					} `json:"objects"`
+				} `json:"result"`
+			}
+			if json.Unmarshal(gBody, &gRes) == nil && len(gRes.Result.Objects) > 0 {
+				obj := gRes.Result.Objects[0]
+				s.Guessing = true
+				s.GuessName = obj.Name
+				s.GuessDesc = obj.Description
+				s.GuessImg = obj.AbsolutePicturePath
+				return nil
+			}
+		}
+	}
+	if res.Result.Question == "" {
+		return fmt.Errorf("انتهت الأسئلة")
+	}
+	s.Step++
+	s.Question = res.Result.Question
+	return nil
+}
+
+// ResumeAkinatorClean continues the game when a guess was wrong.
+func ResumeAkinatorClean(s *AkiCleanState) error {
+	s.Guessing = false
+	s.Step++
+	body, err := akiPostForm(fmt.Sprintf("https://srv17.akinator.com:9641/game/sessions/%s/resume", s.SessionID), map[string]string{
+		"queue_prio": "0",
+		"step":       strconv.Itoa(s.Step),
+	})
+	if err != nil {
+		return err
+	}
+	var res struct {
+		Result struct {
+			Question string `json:"question"`
+		} `json:"result"`
+	}
+	if err := json.Unmarshal(body, &res); err != nil || res.Result.Question == "" {
+		return fmt.Errorf("تعذر متابعة اللعبة")
+	}
+	s.Question = res.Result.Question
+	return nil
+}
+
+// HadithCatItem describes a Hadith category for menus.
+type HadithCatItem struct {
+	Index int
+	ID    string
+	Title string
+	Count string
+}
+
+// GetHadithCategoriesClean returns loaded Hadith categories.
+func GetHadithCategoriesClean() []HadithCatItem {
+	if len(allCategories) == 0 {
+		fetchAllCategories()
+	}
+	var out []HadithCatItem
+	for i, c := range allCategories {
+		out = append(out, HadithCatItem{Index: i + 1, ID: c.ID, Title: c.Title, Count: c.Count})
+	}
+	return out
+}
+
+// FetchHadithClean returns a clean emoji-free Hadith and its explanation by optional 1-based category index.
+func FetchHadithClean(catIndex int) (string, error) {
+	if len(allCategories) == 0 {
+		fetchAllCategories()
+	}
+	if len(allCategories) == 0 {
+		return "", fmt.Errorf("جاري تحميل أقسام الأحاديث، حاول مرة أخرى")
+	}
+	var chosen Category
+	if catIndex >= 1 && catIndex <= len(allCategories) {
+		chosen = allCategories[catIndex-1]
+	} else {
+		var valid []Category
+		for _, c := range allCategories {
+			if n, _ := strconv.Atoi(c.Count); n > 0 {
+				valid = append(valid, c)
+			}
+		}
+		if len(valid) == 0 {
+			return "", fmt.Errorf("لا توجد أقسام متاحة")
+		}
+		chosen = valid[rand.Intn(len(valid))]
+	}
+	total, _ := strconv.Atoi(chosen.Count)
+	maxPages := (total + 19) / 20
+	if maxPages < 1 {
+		maxPages = 1
+	}
+	page := rand.Intn(maxPages) + 1
+	listURL := fmt.Sprintf("https://hadeethenc.com/api/v1/hadeeths/list/?language=ar&category_id=%s&page=%d&per_page=20", chosen.ID, page)
+	lResp, err := http.Get(listURL)
+	if err != nil {
+		return "", err
+	}
+	defer lResp.Body.Close()
+	var list HadeethListResponse
+	if err := json.NewDecoder(lResp.Body).Decode(&list); err != nil || len(list.Data) == 0 {
+		return "", fmt.Errorf("تعذر جلب الحديث")
+	}
+	hID := list.Data[rand.Intn(len(list.Data))].ID
+	oneURL := fmt.Sprintf("https://hadeethenc.com/api/v1/hadeeths/one/?language=ar&id=%s", hID)
+	oResp, err := http.Get(oneURL)
+	if err != nil {
+		return "", err
+	}
+	defer oResp.Body.Close()
+	var one HadeethOneResponse
+	if err := json.NewDecoder(oResp.Body).Decode(&one); err != nil || one.Hadeeth == "" {
+		return "", fmt.Errorf("تعذر جلب نص الحديث")
+	}
+	msg := fmt.Sprintf("[ حديث شريف — %s ]\n----------------------\n%s", chosen.Title, one.Hadeeth)
+	if strings.TrimSpace(one.Explanation) != "" {
+		exp := strings.TrimSpace(one.Explanation)
+		if len([]rune(exp)) > 1500 {
+			exp = string([]rune(exp)[:1500]) + "..."
+		}
+		msg += "\n\nالشرح:\n" + exp
+	}
+	return msg, nil
 }

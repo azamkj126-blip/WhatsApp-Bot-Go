@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Telegram Userbot runner backed by the Go BAYMAX HTTP bridge (emoji-free)."""
+"""Fast concurrent Telegram Userbot runner backed by the Go BAYMAX HTTP bridge (zero emojis)."""
 
 import asyncio
 import base64
@@ -9,8 +9,7 @@ import os
 import urllib.request
 from typing import Set
 
-from telethon import TelegramClient, events, functions, types
-from telethon.tl.types import ChatBannedRights
+from telethon import TelegramClient, events, functions
 
 API_ID = int(os.environ.get("TG_API_ID", "0"))
 API_HASH = os.environ.get("TG_API_HASH", "")
@@ -18,12 +17,13 @@ SESSION_PATH = os.environ.get("TG_SESSION_PATH", "/home/lennox/tdata_session")
 BRIDGE_URL = os.environ.get("TELEGRAM_BRIDGE_URL", "http://127.0.0.1:8787/api/dispatch")
 
 bot_sent_ids: Set[int] = set()
+pending_chats: Set[int] = set()
 
 
 def record_sent(msg):
     if msg is not None and getattr(msg, "id", None):
         bot_sent_ids.add(msg.id)
-        if len(bot_sent_ids) > 1000:
+        if len(bot_sent_ids) > 1500:
             bot_sent_ids.clear()
 
 
@@ -85,6 +85,12 @@ async def handle_group_admin(client: TelegramClient, event, text: str) -> bool:
         record_sent(await event.reply(res.link))
         return True
 
+    if low.startswith(".قفل") or low.startswith(".فتح"):
+        allow = low.startswith(".فتح")
+        await client.edit_permissions(event.chat_id, send_messages=allow)
+        record_sent(await event.reply("تم فتح القروب." if allow else "تم قفل القروب."))
+        return True
+
     if low.startswith(".منشن الكل"):
         note = text[len(".منشن الكل"):].strip()
         participants = await client.get_participants(event.chat_id, limit=100)
@@ -100,6 +106,101 @@ async def handle_group_admin(client: TelegramClient, event, text: str) -> bool:
     return False
 
 
+async def process_event(client: TelegramClient, event):
+    if event.id in bot_sent_ids:
+        return
+    text = (event.raw_text or "").strip()
+    if not text:
+        return
+
+    is_cmd = text.startswith(".") or text.startswith("/")
+    is_pending = event.chat_id in pending_chats
+    if not is_cmd and not is_pending:
+        return
+
+    try:
+        if is_cmd and await handle_group_admin(client, event, text):
+            return
+    except Exception as e:
+        record_sent(await event.reply(f"تعذر تنفيذ أمر الإدارة: {e}"))
+        return
+
+    media_b64 = ""
+    media_name = ""
+    if is_cmd:
+        target_msg = event.message
+        if not target_msg.media and event.is_reply:
+            replied = await event.get_reply_message()
+            if replied and replied.media:
+                target_msg = replied
+        if target_msg and target_msg.media:
+            buf = io.BytesIO()
+            await client.download_media(target_msg, file=buf)
+            raw = buf.getvalue()
+            if raw and len(raw) <= 20 * 1024 * 1024:
+                media_b64 = base64.b64encode(raw).decode("ascii")
+                media_name = "media.bin"
+
+    payload = {
+        "text": text,
+        "chat_id": str(event.chat_id),
+        "media_b64": media_b64,
+        "media_name": media_name,
+    }
+    loop = asyncio.get_running_loop()
+    try:
+        res = await loop.run_in_executor(None, call_bridge, payload)
+    except Exception as e:
+        if is_cmd:
+            record_sent(await event.reply(f"خطأ في الاتصال بالخادم المحلي: {e}"))
+        return
+
+    if not res.get("handled"):
+        return
+
+    if res.get("expect_reply"):
+        pending_chats.add(event.chat_id)
+    else:
+        pending_chats.discard(event.chat_id)
+
+    for item in res.get("items") or []:
+        kind = item.get("kind")
+        caption = item.get("text") or ""
+        if kind == "text":
+            for i in range(0, len(caption), 3800):
+                record_sent(await event.reply(caption[i:i + 3800]))
+        elif kind == "album":
+            for alb_idx, album in enumerate(item.get("albums") or []):
+                files = []
+                for j, b64 in enumerate(album):
+                    bio = io.BytesIO(base64.b64decode(b64))
+                    bio.name = f"img_{alb_idx}_{j}.jpg"
+                    files.append(bio)
+                if files:
+                    sent = await client.send_file(
+                        event.chat_id,
+                        files,
+                        caption=caption if alb_idx == 0 else "",
+                        reply_to=event.id,
+                    )
+                    if isinstance(sent, list):
+                        for s in sent:
+                            record_sent(s)
+                    else:
+                        record_sent(sent)
+        elif item.get("file_b64"):
+            raw = base64.b64decode(item["file_b64"])
+            bio = io.BytesIO(raw)
+            bio.name = item.get("filename") or "file.bin"
+            kwargs = {"caption": caption, "reply_to": event.id}
+            if kind == "voice":
+                kwargs["voice_note"] = True
+            elif kind == "document":
+                kwargs["force_document"] = True
+            sent = await client.send_file(event.chat_id, bio, **kwargs)
+            record_sent(sent)
+
+
 async def main():
     if not API_ID or not API_HASH:
         raise SystemExit("TG_API_ID and TG_API_HASH must be set in environment variables")
@@ -111,83 +212,7 @@ async def main():
 
     @client.on(events.NewMessage())
     async def on_message(event):
-        if event.id in bot_sent_ids:
-            return
-        text = (event.raw_text or "").strip()
-        if not text:
-            return
-
-        try:
-            if await handle_group_admin(client, event, text):
-                return
-        except Exception as e:
-            record_sent(await event.reply(f"تعذر تنفيذ أمر الإدارة: {e}"))
-            return
-
-        media_b64 = ""
-        media_name = ""
-        if text.startswith(".") or text.startswith("/"):
-            target_msg = event.message
-            if not target_msg.media and event.is_reply:
-                replied = await event.get_reply_message()
-                if replied and replied.media:
-                    target_msg = replied
-            if target_msg and target_msg.media:
-                buf = io.BytesIO()
-                await client.download_media(target_msg, file=buf)
-                raw = buf.getvalue()
-                if raw and len(raw) <= 20 * 1024 * 1024:
-                    media_b64 = base64.b64encode(raw).decode("ascii")
-                    media_name = "media.bin"
-
-        payload = {
-            "text": text,
-            "chat_id": str(event.chat_id),
-            "media_b64": media_b64,
-            "media_name": media_name,
-        }
-        loop = asyncio.get_running_loop()
-        try:
-            res = await loop.run_in_executor(None, call_bridge, payload)
-        except Exception as e:
-            if text.startswith(".") or text.startswith("/"):
-                record_sent(await event.reply(f"خطأ في الاتصال بالخادم المحلي: {e}"))
-            return
-
-        if not res.get("handled"):
-            return
-
-        for item in res.get("items") or []:
-            kind = item.get("kind")
-            caption = item.get("text") or ""
-            if kind == "text":
-                for i in range(0, len(caption), 3800):
-                    record_sent(await event.reply(caption[i:i+3800]))
-            elif kind == "album":
-                for alb_idx, album in enumerate(item.get("albums") or []):
-                    files = []
-                    for j, b64 in enumerate(album):
-                        bio = io.BytesIO(base64.b64decode(b64))
-                        bio.name = f"img_{alb_idx}_{j}.jpg"
-                        files.append(bio)
-                    if files:
-                        sent = await client.send_file(event.chat_id, files, caption=caption if alb_idx == 0 else "", reply_to=event.id)
-                        if isinstance(sent, list):
-                            for s in sent:
-                                record_sent(s)
-                        else:
-                            record_sent(sent)
-            elif item.get("file_b64"):
-                raw = base64.b64decode(item["file_b64"])
-                bio = io.BytesIO(raw)
-                bio.name = item.get("filename") or "file.bin"
-                kwargs = {"caption": caption, "reply_to": event.id}
-                if kind == "voice":
-                    kwargs["voice_note"] = True
-                elif kind == "document":
-                    kwargs["force_document"] = True
-                sent = await client.send_file(event.chat_id, bio, **kwargs)
-                record_sent(sent)
+        asyncio.create_task(process_event(client, event))
 
     await client.run_until_disconnected()
 

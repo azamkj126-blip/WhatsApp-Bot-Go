@@ -25,6 +25,8 @@ func TestMenus_ZeroEmojis(t *testing.T) {
 		categoryMenuText("3"),
 		categoryMenuText("4"),
 		categoryMenuText("5"),
+		categoryMenuText("6"),
+		categoryMenuText("7"),
 	}
 	for i, txt := range texts {
 		if containsEmoji(txt) {
@@ -33,13 +35,23 @@ func TestMenus_ZeroEmojis(t *testing.T) {
 		if strings.TrimSpace(txt) == "" {
 			t.Errorf("menu text %d is empty", i)
 		}
+		if strings.Contains(txt, ".سيرة") {
+			t.Errorf("menu text %d should not contain .سيرة", i)
+		}
+		if strings.Contains(txt, ".طرد") || strings.Contains(txt, ".ميوت") || strings.Contains(txt, ".حذف") {
+			t.Errorf("menu text %d should not display hidden admin commands", i)
+		}
 	}
 
 	markups := []*InlineKeyboardMarkup{
 		mainMenuKeyboard(),
+		categoryMenuKeyboard("5"),
+		categoryMenuKeyboard("6"),
 		backToMenuKeyboard(),
 		pinTypeKeyboard("abc"),
 		pinMatchPeopleKeyboard("abc"),
+		akiQuestionKeyboard(false),
+		akiQuestionKeyboard(true),
 		quranJuzKeyboard(1),
 		quranJuzKeyboard(2),
 	}

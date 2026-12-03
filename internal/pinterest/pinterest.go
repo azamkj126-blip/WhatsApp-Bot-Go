@@ -446,7 +446,11 @@ func SearchPinterest(query string, aspect string, count int, startBookmark strin
 
 	// We need to fetch enough pages to satisfy `count` (up to 100 max for safety)
 	for len(allPins) < count {
-		searchUrl := fmt.Sprintf("https://api.pinterest.com/v3/search/pins/?rs=typed&pinrep_img_width=474x&query=%s&page_size=250", query)
+		pageSize := 250
+		if count <= 35 {
+			pageSize = 50
+		}
+		searchUrl := fmt.Sprintf("https://api.pinterest.com/v3/search/pins/?rs=typed&pinrep_img_width=474x&query=%s&page_size=%d", query, pageSize)
 		if currentBookmark != "" {
 			searchUrl += "&bookmark=" + url.QueryEscape(currentBookmark)
 		}

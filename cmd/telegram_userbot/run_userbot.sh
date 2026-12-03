@@ -2,13 +2,6 @@
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 
-if [ -f .env ]; then
-  set -a
-  # shellcheck disable=SC1091
-  . ./.env
-  set +a
-fi
-
 export TG_SESSION_PATH="${TG_SESSION_PATH:-/home/lennox/tdata_session}"
 export TELEGRAM_BRIDGE_ADDR="${TELEGRAM_BRIDGE_ADDR:-127.0.0.1:8787}"
 
