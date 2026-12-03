@@ -28,6 +28,7 @@ import (
 	"whatsapp-bot/internal/games"
 	"whatsapp-bot/internal/pinterest"
 	"whatsapp-bot/internal/store"
+	"whatsapp-bot/internal/telegram"
 )
 
 var (
@@ -1011,6 +1012,7 @@ func main() {
 	go initDeps()
 	api.StartServer()
 	go startRenderServer()
+	telegram.StartFromEnv()
 
 	store.LoadAll(".")
 

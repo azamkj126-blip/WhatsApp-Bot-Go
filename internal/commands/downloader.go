@@ -513,14 +513,15 @@ func processDownload(ctx *BotContext, targetURL string, mode string) {
 	processDownloadWithQuery(ctx, targetURL, mode, "")
 }
 
-func processDownloadWithQuery(ctx *BotContext, targetURL string, mode string, fallbackQuery string) {
+// DownloadMediaCore downloads media from targetURL ("video" or "audio") into a temp file and returns its path, video metadata, cleanup func, and Arabic error message if failed.
+func DownloadMediaCore(targetURL, mode, fallbackQuery string) (string, uint32, uint32, uint32, func(), string) {
 	tmpFile := "/tmp/dl_" + strconv.FormatInt(time.Now().UnixNano(), 10)
-	defer func() {
+	cleanup := func() {
 		for _, ext := range []string{".mp4", "_wa.mp4", "_tik.mp4", "_tik.mp3", "_alt.mp4", "_aud.m4a", "_mux.mp4", ".mp3", ".webm", ".m4a", ".mkv"} {
 			os.Remove(tmpFile + ext)
 		}
 		debug.FreeOSMemory()
-	}()
+	}
 
 	ff := ffmpegBin()
 	var out []byte
@@ -545,7 +546,6 @@ func processDownloadWithQuery(ctx *BotContext, targetURL string, mode string, fa
 		waFile := tmpFile + "_wa.mp4"
 		fmtSelector := "bv*[vcodec^=avc1][height<=720]+ba/bv*[height<=720]+ba/b[acodec!=none][vcodec!=none][ext=mp4]/b[acodec!=none][vcodec!=none]/bv*+ba/b"
 		if isInstagramURL(targetURL) {
-			// Prefer Instagram's pre-muxed video+audio MP4 before falling back to DASH video+audio merge
 			fmtSelector = "b[acodec!=none][vcodec!=none][ext=mp4]/b[acodec!=none][vcodec!=none]/bv*[vcodec^=avc1]+ba/bv*+ba/b"
 		}
 		args := []string{
@@ -560,7 +560,6 @@ func processDownloadWithQuery(ctx *BotContext, targetURL string, mode string, fa
 			"-o", rawFile,
 		}
 		out, err = runYtDlp(args)
-		// Guard: if downloaded stream unexpectedly lacks audio, retry combined stream then separate audio mux
 		if err == nil && !hasAudioStream(rawFile) {
 			altRaw := tmpFile + "_alt.mp4"
 			altArgs := []string{
@@ -610,8 +609,8 @@ func processDownloadWithQuery(ctx *BotContext, targetURL string, mode string, fa
 		if err == nil {
 			converted, convErr := ensureWhatsAppMP4(rawFile, waFile)
 			if convErr != nil {
-				sendMessage(ctx, "حدث خطأ أثناء تحويل الفيديو لتنسيق الواتساب.")
-				return
+				cleanup()
+				return "", 0, 0, 0, func() {}, "حدث خطأ أثناء تحويل الفيديو لتنسيق متوافق."
 			}
 			finalFile = converted
 		}
@@ -652,29 +651,38 @@ func processDownloadWithQuery(ctx *BotContext, targetURL string, mode string, fa
 	}
 
 	if err != nil {
+		cleanup()
 		if strings.Contains(string(out), "Unsupported URL") {
-			sendMessage(ctx, "الرابط غير مدعوم أو غير صحيح.")
+			return "", 0, 0, 0, func() {}, "الرابط غير مدعوم أو غير صحيح."
 		} else if strings.Contains(string(out), "Sign in to confirm") || strings.Contains(string(out), "HTTP Error 403") || strings.Contains(string(out), "blocked") {
-			sendMessage(ctx, "تم حظر تحميل هذا الرابط مؤقتاً من قبل الموقع. جرب رابط آخر أو حدث الكوكيز.")
-		} else {
-			sendMessage(ctx, "حدث خطأ أثناء التحميل:\n"+extractYtDlpError(out))
+			return "", 0, 0, 0, func() {}, "تم حظر تحميل هذا الرابط مؤقتاً من قبل الموقع. جرب رابط آخر أو حدث الكوكيز."
 		}
-		return
+		return "", 0, 0, 0, func() {}, "حدث خطأ أثناء التحميل:\n" + extractYtDlpError(out)
 	}
 
 	st, err := os.Stat(finalFile)
 	if err != nil || st.Size() == 0 {
-		sendMessage(ctx, "فشل العثور على الملف بعد التحميل (قد يكون حجمه أكبر من الحد المسموح 40MB).")
-		return
+		cleanup()
+		return "", 0, 0, 0, func() {}, "فشل العثور على الملف بعد التحميل (قد يكون حجمه أكبر من الحد المسموح 40MB)."
 	}
 	if st.Size() > 45*1024*1024 {
-		sendMessage(ctx, "حجم الفيديو كبير جداً لسيرفر الذاكرة المحدودة (أكثر من 45MB).")
-		return
+		cleanup()
+		return "", 0, 0, 0, func() {}, "حجم الفيديو كبير جداً لسيرفر الذاكرة المحدودة (أكثر من 45MB)."
 	}
 
 	var vw, vh, vdur uint32
 	if mode == "video" {
 		vw, vh, vdur = probeVideoMeta(finalFile)
+	}
+	return finalFile, vw, vh, vdur, cleanup, ""
+}
+
+func processDownloadWithQuery(ctx *BotContext, targetURL string, mode string, fallbackQuery string) {
+	finalFile, vw, vh, vdur, cleanup, errMsg := DownloadMediaCore(targetURL, mode, fallbackQuery)
+	defer cleanup()
+	if errMsg != "" {
+		sendMessage(ctx, errMsg)
+		return
 	}
 
 	data, err := os.ReadFile(finalFile)
