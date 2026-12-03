@@ -11,11 +11,13 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"os/exec"
 	"strconv"
 	"strings"
 	"time"
 
 	"github.com/bregydoc/gtranslate"
+	"github.com/jung-kurt/gofpdf"
 	qrcode "github.com/skip2/go-qrcode"
 )
 
@@ -461,4 +463,283 @@ func TranslateText(text, targetLang string) (string, error) {
 		From: "auto",
 		To:   targetLang,
 	})
+}
+
+// FetchAsmaAlHusnaClean returns Asma Al-Husna without emojis.
+func FetchAsmaAlHusnaClean() string {
+	return `[ أسماء الله الحسنى ومعانيها ]
+----------------------
+1. الرحمن: ذو الرحمة الواسعة لجميع خلقه
+2. الرحيم: الموصل رحمته للمؤمنين
+3. الملك: المالك لكل شيء المتصرف في الكون
+4. القدوس: المنزه عن كل نقص وعيب
+5. السلام: السالم من كل عيب وناشر الأمان
+6. المؤمن: المصدق لرسله والواهب للأمن
+7. المهيمن: الرقيب الحافظ لكل شيء
+8. العزيز: القوي الغالب الذي لا يقهر
+9. الجبار: القاهر الذي يجبر الكسير
+10. المتكبر: المتعالي عن صفات الخلق
+11. الخالق: المبدع للكون من العدم
+12. البارئ: الموجد للخلق بلا مثال سابق
+13. المصور: المعطي لكل مخلوق صورته الخاصة
+14. الغفار: كثير المغفرة والستر لذنوب عباده
+15. القهار: الغالب لكل شيء الخاضع له الكل
+16. الوهاب: كثير العطاء بلا مقابل
+17. الرزاق: المتكفل بأرزاق جميع المخلوقات
+18. الفتاح: الفاتح لأبواب الرحمة والرزق والحكم بالحق
+19. العليم: المحيط علمه بكل ظاهر وباطن
+20. القابض والباسط: يقبض الرزق ويبسطه بحكمته
+21. الخافض والرافع: يخفض الظالمين ويرفع المؤمنين
+22. المعز والمذل: يهب العزة لمن يشاء ويذل من يشاء
+23. السميع: السامع لجميع الأصوات والنجوى
+24. البصير: المبصر لكل شيء وإن دق
+25. الحكم والعدل: الحاكم العدل المنزه عن الظلم
+26. اللطيف الخبير: البر بعباده العالم ببواطن الأمور
+27. الحليم العظيم: الذي لا يعاجل بالعقوبة البالغ أقصى الكمال
+28. الغفور الشكور: الساتر للذنوب المجازي على القليل بالكثير
+29. العلي الكبير: الأعلى قدراً والأعظم شأناً
+30. الحفيظ المقيت الحسيب: الحافظ للكون الكافي لعباده
+31. الجليل الكريم الرقيب المجيب: عظيم القدر مجيب الدعاء
+32. الواسع الحكيم الودود المجيد: الذي وسعت رحمته كل شيء
+33. الباعث الشهيد الحق الوكيل: باعث الخلق المطلع المدبر
+34. القوي المتين الولي الحميد: صاحب القوة التامة المحمود على كل حال
+35. المحصي المبدئ المعيد المحيي المميت الحي القيوم
+36. الواجد الماجد الواحد الأحد الصمد القادر المقتدر
+37. المقدم المؤخر الأول الآخر الظاهر الباطن الوالي المتعالي
+38. البر التواب المنتقم العفو الرؤوف مالك الملك ذو الجلال والإكرام
+39. المقسط الجامع الغني المغني المانع الضار النافع
+40. النور الهادي البديع الباقي الوارث الرشيد الصبور`
+}
+
+// FetchSeerahClean returns Seerah overview or specific battle/event summary from Wikipedia without emojis.
+func FetchSeerahClean(arg string) (string, error) {
+	arg = strings.TrimSpace(arg)
+	if arg == "" {
+		return `[ ملخص السيرة النبوية الشريفة ]
+----------------------
+• المولد: ولد النبي محمد صلى الله عليه وسلم في مكة المكرمة عام الفيل (12 ربيع الأول).
+• البعثة: نزل الوحي في غار حراء وعمره 40 عاماً.
+• الهجرة: هاجر من مكة إلى المدينة المنورة وبني المسجد النبوي.
+• أبرز الغزوات: بدر الكبرى (2 هـ)، أحد (3 هـ)، الخندق (5 هـ)، صلح الحديبية (6 هـ)، فتح مكة (8 هـ).
+• حجة الوداع والوفاة: حج سنة 10 هـ وتوفي بالمدينة سنة 11 هـ.
+
+للتفصيل اكتب اسم الحدث بعد الأمر، مثال: /seerah غزوة بدر`, nil
+	}
+	title, _, extract, pageURL, _, err := FetchWikiClean(arg)
+	if err != nil {
+		return "", err
+	}
+	res := fmt.Sprintf("[ %s ]\n----------------------\n%s", title, extract)
+	if pageURL != "" {
+		res += "\n\nالرابط: " + pageURL
+	}
+	return res, nil
+}
+
+// FetchCurrentTimeClean fetches current local time for a city via Aladhan timezone metadata.
+func FetchCurrentTimeClean(city string) (string, error) {
+	apiURL := "https://api.aladhan.com/v1/timingsByAddress?address=" + url.QueryEscape(city) + "&method=4"
+	resp, err := http.Get(apiURL)
+	if err != nil || resp.StatusCode != 200 {
+		return "", fmt.Errorf("تعذر جلب التوقيت للمدينة: %s", city)
+	}
+	defer resp.Body.Close()
+	var res struct {
+		Code int `json:"code"`
+		Data struct {
+			Meta struct {
+				Timezone string `json:"timezone"`
+			} `json:"meta"`
+		} `json:"data"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&res); err != nil || res.Code != 200 || res.Data.Meta.Timezone == "" {
+		return "", fmt.Errorf("لم يتم العثور على المنطقة الزمنية لـ: %s", city)
+	}
+	loc, err := time.LoadLocation(res.Data.Meta.Timezone)
+	if err != nil {
+		return "", err
+	}
+	now := time.Now().In(loc)
+	return fmt.Sprintf("[ الوقت الحالي — %s ]\n----------------------\nالمنطقة الزمنية: %s\nالساعة: %s\nالتاريخ: %s",
+		city, res.Data.Meta.Timezone, now.Format("03:04:05 PM (15:04)"), now.Format("2006-01-02")), nil
+}
+
+// FormatFontListClean returns available English stylized font indices.
+func FormatFontListClean() string {
+	var sb strings.Builder
+	sb.WriteString("[ قائمة الخطوط المتاحة ]\n----------------------\n")
+	for i, fs := range FontStyles {
+		sb.WriteString(fmt.Sprintf("%d. %s\n", i+1, fs.Name))
+	}
+	sb.WriteString("\nللاستخدام: /font [رقم] [النص الإنجليزي]")
+	return sb.String()
+}
+
+// ApplyFontClean applies a 1-based font style index to English text.
+func ApplyFontClean(idx int, text string) (string, error) {
+	if idx < 1 || idx > len(FontStyles) {
+		return "", fmt.Errorf("رقم الخط غير صحيح (اختر من 1 إلى %d)", len(FontStyles))
+	}
+	return ApplyFont(text, idx-1), nil
+}
+
+// IdentifyMangaFromBytes identifies manga/manhwa panels via SauceNAO without emojis.
+func IdentifyMangaFromBytes(raw []byte, filename string) string {
+	res, err := querySauceNAO(raw, filename, []int{37, 371, 38, 9})
+	if err != nil || len(res) == 0 {
+		return "لم يتم التعرف على المانجا بدقة. جرب صفحة أوضح."
+	}
+	top := res[0]
+	var sb strings.Builder
+	sb.WriteString("[ نتيجة التعرف على المانجا ]\n----------------------\n")
+	if top.Title != "" {
+		sb.WriteString("العنوان: " + top.Title + "\n")
+	} else if top.Material != "" {
+		sb.WriteString("العنوان: " + top.Material + "\n")
+	}
+	if top.SourceName != "" {
+		sb.WriteString("المصدر: " + top.SourceName + "\n")
+	}
+	sb.WriteString(fmt.Sprintf("نسبة التطابق: %.1f%%", top.Similarity))
+	if len(top.Links) > 0 {
+		sb.WriteString("\nالرابط: " + top.Links[0])
+	}
+	return sb.String()
+}
+
+// ExtractMP3FromVideoBytes converts video/audio bytes to MP3 using ffmpeg.
+func ExtractMP3FromVideoBytes(raw []byte) ([]byte, error) {
+	ts := time.Now().UnixNano()
+	inPath := fmt.Sprintf("/tmp/tg_mp3_in_%d.mp4", ts)
+	outPath := fmt.Sprintf("/tmp/tg_mp3_out_%d.mp3", ts)
+	defer os.Remove(inPath)
+	defer os.Remove(outPath)
+	if err := os.WriteFile(inPath, raw, 0644); err != nil {
+		return nil, err
+	}
+	out, err := exec.Command(ffmpegBin(), "-y", "-i", inPath, "-vn", "-acodec", "libmp3lame", "-q:a", "2", outPath).CombinedOutput()
+	if err != nil {
+		return nil, fmt.Errorf("فشل التحويل: %s", string(out))
+	}
+	return os.ReadFile(outPath)
+}
+
+// MuteVideoBytes strips audio from a video file without re-encoding video.
+func MuteVideoBytes(raw []byte) ([]byte, error) {
+	ts := time.Now().UnixNano()
+	inPath := fmt.Sprintf("/tmp/tg_mute_in_%d.mp4", ts)
+	outPath := fmt.Sprintf("/tmp/tg_mute_out_%d.mp4", ts)
+	defer os.Remove(inPath)
+	defer os.Remove(outPath)
+	if err := os.WriteFile(inPath, raw, 0644); err != nil {
+		return nil, err
+	}
+	out, err := exec.Command(ffmpegBin(), "-y", "-i", inPath, "-c:v", "copy", "-an", outPath).CombinedOutput()
+	if err != nil {
+		return nil, fmt.Errorf("فشل كتم الفيديو: %s", string(out))
+	}
+	return os.ReadFile(outPath)
+}
+
+// SeparateKaraokeBytes creates karaoke (music-only) or acapella (vocals-only) audio using ffmpeg stereotools.
+func SeparateKaraokeBytes(raw []byte, vocalsOnly bool) ([]byte, error) {
+	ts := time.Now().UnixNano()
+	inPath := fmt.Sprintf("/tmp/tg_kar_in_%d.bin", ts)
+	outPath := fmt.Sprintf("/tmp/tg_kar_out_%d.mp3", ts)
+	defer os.Remove(inPath)
+	defer os.Remove(outPath)
+	if err := os.WriteFile(inPath, raw, 0644); err != nil {
+		return nil, err
+	}
+	filter := "stereotools=mlev=0.015625" // center-channel attenuation for instrumental/karaoke
+	if vocalsOnly {
+		filter = "pan=stereo|c0=c0-c1|c1=c1-c0,highpass=f=200,lowpass=f=4000"
+	}
+	out, err := exec.Command(ffmpegBin(), "-y", "-i", inPath, "-vn", "-af", filter, "-acodec", "libmp3lame", "-q:a", "2", outPath).CombinedOutput()
+	if err != nil {
+		return nil, fmt.Errorf("فشل فصل الصوت: %s", string(out))
+	}
+	return os.ReadFile(outPath)
+}
+
+// ImageBytesToPDF converts an image into a clean A4 PDF document.
+func ImageBytesToPDF(imgBytes []byte) ([]byte, error) {
+	cfg, format, err := image.DecodeConfig(bytes.NewReader(imgBytes))
+	if err != nil {
+		return nil, err
+	}
+	ext := strings.ToLower(format)
+	if ext != "jpeg" && ext != "jpg" && ext != "png" {
+		img, _, dErr := image.Decode(bytes.NewReader(imgBytes))
+		if dErr != nil {
+			return nil, dErr
+		}
+		var buf bytes.Buffer
+		if err := jpeg.Encode(&buf, img, &jpeg.Options{Quality: 92}); err != nil {
+			return nil, err
+		}
+		imgBytes = buf.Bytes()
+		ext = "jpg"
+	}
+	pdf := gofpdf.New("P", "mm", "A4", "")
+	pdf.AddPage()
+	opts := gofpdf.ImageOptions{ImageType: strings.ToUpper(ext)}
+	if opts.ImageType == "JPEG" {
+		opts.ImageType = "JPG"
+	}
+	pageW, pageH := 190.0, 277.0
+	ratio := float64(cfg.Height) / float64(cfg.Width)
+	w := pageW
+	h := w * ratio
+	if h > pageH {
+		h = pageH
+		w = h / ratio
+	}
+	pdf.RegisterImageOptionsReader("img0", opts, bytes.NewReader(imgBytes))
+	pdf.ImageOptions("img0", (210-w)/2, (297-h)/2, w, h, false, opts, 0, "")
+	var out bytes.Buffer
+	if err := pdf.Output(&out); err != nil {
+		return nil, err
+	}
+	return out.Bytes(), nil
+}
+
+// CreateTempMailClean generates a temporary disposable email using mail.tm.
+func CreateTempMailClean() (string, string, error) {
+	client := &http.Client{Timeout: 12 * time.Second}
+	domResp, err := client.Get("https://api.mail.tm/domains")
+	if err != nil {
+		return "", "", err
+	}
+	defer domResp.Body.Close()
+	var domData struct {
+		Members []struct {
+			Domain string `json:"domain"`
+		} `json:"hydra:member"`
+	}
+	if err := json.NewDecoder(domResp.Body).Decode(&domData); err != nil || len(domData.Members) == 0 {
+		return "", "", fmt.Errorf("تعذر جلب نطاقات البريد المؤقت")
+	}
+	addr := fmt.Sprintf("bm%s@%s", randomHex(5), domData.Members[0].Domain)
+	pass := randomHex(8)
+
+	accBody, _ := json.Marshal(map[string]string{"address": addr, "password": pass})
+	accResp, err := client.Post("https://api.mail.tm/accounts", "application/json", bytes.NewReader(accBody))
+	if err != nil {
+		return "", "", err
+	}
+	accResp.Body.Close()
+
+	tokResp, err := client.Post("https://api.mail.tm/token", "application/json", bytes.NewReader(accBody))
+	if err != nil {
+		return "", "", err
+	}
+	defer tokResp.Body.Close()
+	var tokData struct {
+		Token string `json:"token"`
+	}
+	if err := json.NewDecoder(tokResp.Body).Decode(&tokData); err != nil || tokData.Token == "" {
+		return "", "", fmt.Errorf("تعذر تفعيل البريد المؤقت")
+	}
+	return addr, tokData.Token, nil
 }

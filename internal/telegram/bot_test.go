@@ -133,3 +133,22 @@ func TestHandleUpdate_StartMenu(t *testing.T) {
 		t.Error("expected inline keyboard reply_markup")
 	}
 }
+
+func TestDispatchUserbotCommand_ZeroEmojisAndPendingFlow(t *testing.T) {
+	resp := DispatchUserbotCommand(DispatchRequest{Text: ".اوامر", ChatID: "100"})
+	if !resp.Handled || len(resp.Items) != 1 {
+		t.Fatalf("expected handled menu response, got %+v", resp)
+	}
+	if containsEmoji(resp.Items[0].Text) {
+		t.Fatalf("userbot menu contains emoji: %s", resp.Items[0].Text)
+	}
+
+	respPin := DispatchUserbotCommand(DispatchRequest{Text: ".بينتريست anime 3", ChatID: "101"})
+	if !respPin.Handled || !strings.Contains(respPin.Items[0].Text, "Matching Icons") {
+		t.Fatalf("expected pin type menu, got %+v", respPin)
+	}
+	respMatchPrompt := DispatchUserbotCommand(DispatchRequest{Text: "4", ChatID: "101"})
+	if !respMatchPrompt.Handled || !strings.Contains(respMatchPrompt.Items[0].Text, "من 2 إلى 5") {
+		t.Fatalf("expected matching people prompt, got %+v", respMatchPrompt)
+	}
+}

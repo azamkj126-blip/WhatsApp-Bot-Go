@@ -143,7 +143,7 @@ func normalizeTelegramCommand(rawText string) (cmd string, arg string) {
 	if trimmed == "" {
 		return "", ""
 	}
-	twoWord := []string{".فك اختصار", ".فحص رابط", ".فك qr", ".اسم انمي", ".اسم الانمي", ".اسم الاغنية", ".اسم الأغنية", ".بيكسل ارت", ".بيكسل آرت", ".مواعيد صلاة", ".مواعيد الصلاة"}
+	twoWord := []string{".فك اختصار", ".فحص رابط", ".فك qr", ".اسم انمي", ".اسم الانمي", ".اسم مانجا", ".اسم المانجا", ".اسم الاغنية", ".اسم الأغنية", ".بيكسل ارت", ".بيكسل آرت", ".مواعيد صلاة", ".مواعيد الصلاة", ".اسماء الله", ".أسماء الله", ".قائمة الخطوط"}
 	low := strings.ToLower(trimmed)
 	for _, tw := range twoWord {
 		if low == tw || strings.HasPrefix(low, tw+" ") {
@@ -610,6 +610,119 @@ func (b *Bot) handleMessage(msg *Message) {
 		}
 		res := commands.IdentifySongFromBytes(mediaBytes)
 		_ = b.Client.SendMessage(chatID, msgID, escHTML(res), nil)
+
+	case "/whomanga", ".اسم مانجا", ".اسم المانجا":
+		imgBytes, fname, ok := b.extractPhotoBytes(msg)
+		if !ok {
+			_ = b.Client.SendMessage(chatID, msgID, "يرجى الرد على صفحة مانجا بالأمر <code>/whomanga</code>", nil)
+			return
+		}
+		res := commands.IdentifyMangaFromBytes(imgBytes, fname)
+		_ = b.Client.SendMessage(chatID, msgID, escHTML(res), nil)
+
+	case "/asma", ".اسماء الله", ".أسماء الله":
+		_ = b.Client.SendMessage(chatID, msgID, escHTML(commands.FetchAsmaAlHusnaClean()), nil)
+
+	case "/seerah", ".سيرة", ".السيرة":
+		res, err := commands.FetchSeerahClean(arg)
+		if err != nil {
+			_ = b.Client.SendMessage(chatID, msgID, escHTML(err.Error()), nil)
+			return
+		}
+		_ = b.Client.SendMessage(chatID, msgID, escHTML(res), nil)
+
+	case "/time", ".توقيت":
+		if arg == "" {
+			arg = "Riyadh"
+		}
+		res, err := commands.FetchCurrentTimeClean(arg)
+		if err != nil {
+			_ = b.Client.SendMessage(chatID, msgID, escHTML(err.Error()), nil)
+			return
+		}
+		_ = b.Client.SendMessage(chatID, msgID, escHTML(res), nil)
+
+	case "/fonts", ".قائمة الخطوط", ".الخطوط":
+		_ = b.Client.SendMessage(chatID, msgID, escHTML(commands.FormatFontListClean()), nil)
+
+	case "/font", ".خط":
+		fields := strings.Fields(arg)
+		if len(fields) < 2 {
+			_ = b.Client.SendMessage(chatID, msgID, "اكتب رقم الخط ثم النص، مثال: <code>/font 1 Hello</code>", nil)
+			return
+		}
+		idx, _ := strconv.Atoi(fields[0])
+		styled, err := commands.ApplyFontClean(idx, strings.TrimSpace(arg[len(fields[0]):]))
+		if err != nil {
+			_ = b.Client.SendMessage(chatID, msgID, escHTML(err.Error()), nil)
+			return
+		}
+		_ = b.Client.SendMessage(chatID, msgID, escHTML(styled), nil)
+
+	case "/mp3", ".mp3":
+		mediaBytes, ok := b.extractReplyAudioOrVideo(msg)
+		if !ok {
+			_ = b.Client.SendMessage(chatID, msgID, "يرجى الرد على فيديو بالأمر <code>/mp3</code>", nil)
+			return
+		}
+		mp3Bytes, err := commands.ExtractMP3FromVideoBytes(mediaBytes)
+		if err != nil {
+			_ = b.Client.SendMessage(chatID, msgID, escHTML(err.Error()), nil)
+			return
+		}
+		_ = b.Client.SendAudioBytes(chatID, msgID, "extracted.mp3", mp3Bytes, "Extracted Audio")
+
+	case "/mutevid", ".كتم", ".عزل":
+		mediaBytes, ok := b.extractReplyAudioOrVideo(msg)
+		if !ok {
+			_ = b.Client.SendMessage(chatID, msgID, "يرجى الرد على فيديو بالأمر <code>/mutevid</code>", nil)
+			return
+		}
+		mutedBytes, err := commands.MuteVideoBytes(mediaBytes)
+		if err != nil {
+			_ = b.Client.SendMessage(chatID, msgID, escHTML(err.Error()), nil)
+			return
+		}
+		tmpOut := fmt.Sprintf("/tmp/tg_muted_%d.mp4", time.Now().UnixNano())
+		if wErr := os.WriteFile(tmpOut, mutedBytes, 0644); wErr == nil {
+			defer os.Remove(tmpOut)
+			_ = b.Client.SendVideoFile(chatID, msgID, tmpOut, "")
+		}
+
+	case "/karaoke", ".كاريوكي", "/acapella", ".اكابيلا", ".أكابيلا":
+		mediaBytes, ok := b.extractReplyAudioOrVideo(msg)
+		if !ok {
+			_ = b.Client.SendMessage(chatID, msgID, "يرجى الرد على صوت أو فيديو بالأمر <code>/karaoke</code> أو <code>/acapella</code>", nil)
+			return
+		}
+		vocalsOnly := cmd == "/acapella" || cmd == ".اكابيلا" || cmd == ".أكابيلا"
+		outBytes, err := commands.SeparateKaraokeBytes(mediaBytes, vocalsOnly)
+		if err != nil {
+			_ = b.Client.SendMessage(chatID, msgID, escHTML(err.Error()), nil)
+			return
+		}
+		_ = b.Client.SendAudioBytes(chatID, msgID, "audio.mp3", outBytes, "Processed Audio")
+
+	case "/pdf", ".pdf":
+		imgBytes, _, ok := b.extractPhotoBytes(msg)
+		if !ok {
+			_ = b.Client.SendMessage(chatID, msgID, "يرجى إرسال صورة أو الرد على صورة بالأمر <code>/pdf</code>", nil)
+			return
+		}
+		pdfBytes, err := commands.ImageBytesToPDF(imgBytes)
+		if err != nil {
+			_ = b.Client.SendMessage(chatID, msgID, escHTML(err.Error()), nil)
+			return
+		}
+		_ = b.Client.SendDocumentBytes(chatID, msgID, "image.pdf", pdfBytes, "")
+
+	case "/tempmail", ".ايميل", ".إيميل":
+		addr, _, err := commands.CreateTempMailClean()
+		if err != nil {
+			_ = b.Client.SendMessage(chatID, msgID, escHTML(err.Error()), nil)
+			return
+		}
+		_ = b.Client.SendMessage(chatID, msgID, fmt.Sprintf("<b>[ البريد المؤقت ]</b>\n━━━━━━━━━━━━━━━━━━━━━━\n<code>%s</code>", escHTML(addr)), nil)
 	}
 }
 
