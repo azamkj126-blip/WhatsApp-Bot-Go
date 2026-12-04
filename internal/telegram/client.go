@@ -142,6 +142,11 @@ func (c *Client) postJSON(method string, payload interface{}) (json.RawMessage, 
 }
 
 func (c *Client) postMultipart(method string, fields map[string]string, fileField, filename string, fileBytes []byte) error {
+	_, err := c.postMultipartWithID(method, fields, fileField, filename, fileBytes)
+	return err
+}
+
+func (c *Client) postMultipartWithID(method string, fields map[string]string, fileField, filename string, fileBytes []byte) (int64, error) {
 	var buf bytes.Buffer
 	w := multipart.NewWriter(&buf)
 	for k, v := range fields {
@@ -152,34 +157,40 @@ func (c *Client) postMultipart(method string, fields map[string]string, fileFiel
 	if fileField != "" && len(fileBytes) > 0 {
 		part, err := w.CreateFormFile(fileField, filename)
 		if err != nil {
-			return err
+			return 0, err
 		}
 		if _, err := part.Write(fileBytes); err != nil {
-			return err
+			return 0, err
 		}
 	}
 	_ = w.Close()
 
 	req, err := http.NewRequest("POST", c.apiURL(method), &buf)
 	if err != nil {
-		return err
+		return 0, err
 	}
 	req.Header.Set("Content-Type", w.FormDataContentType())
 	resp, err := c.HTTP.Do(req)
 	if err != nil {
-		return err
+		return 0, err
 	}
 	defer resp.Body.Close()
 
 	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 1024*1024))
-	var out apiResponse
+	var out struct {
+		OK          bool   `json:"ok"`
+		Description string `json:"description"`
+		Result      struct {
+			MessageID int64 `json:"message_id"`
+		} `json:"result"`
+	}
 	if err := json.Unmarshal(raw, &out); err != nil {
-		return err
+		return 0, err
 	}
 	if !out.OK {
-		return fmt.Errorf("telegram %s: %s", method, out.Description)
+		return 0, fmt.Errorf("telegram %s: %s", method, out.Description)
 	}
-	return nil
+	return out.Result.MessageID, nil
 }
 
 func (c *Client) GetUpdates(offset int64, timeoutSec int) ([]Update, error) {
@@ -292,6 +303,11 @@ func (c *Client) ExportChatInviteLink(chatID int64) (string, error) {
 }
 
 func (c *Client) SendMessage(chatID, replyToID int64, text string, markup *InlineKeyboardMarkup) error {
+	_, err := c.SendMessageWithID(chatID, replyToID, text, markup)
+	return err
+}
+
+func (c *Client) SendMessageWithID(chatID, replyToID int64, text string, markup *InlineKeyboardMarkup) (int64, error) {
 	payload := map[string]interface{}{
 		"chat_id":                  chatID,
 		"text":                     text,
@@ -304,8 +320,15 @@ func (c *Client) SendMessage(chatID, replyToID int64, text string, markup *Inlin
 	if markup != nil {
 		payload["reply_markup"] = markup
 	}
-	_, err := c.postJSON("sendMessage", payload)
-	return err
+	res, err := c.postJSON("sendMessage", payload)
+	if err != nil {
+		return 0, err
+	}
+	var msg struct {
+		MessageID int64 `json:"message_id"`
+	}
+	_ = json.Unmarshal(res, &msg)
+	return msg.MessageID, nil
 }
 
 func (c *Client) EditMessageText(chatID, msgID int64, text string, markup *InlineKeyboardMarkup) error {
@@ -500,6 +523,11 @@ func (c *Client) SendDocumentBytesWithMarkup(chatID, replyToID int64, filename s
 }
 
 func (c *Client) SendPhotoBytesWithMarkup(chatID, replyToID int64, filename string, data []byte, caption string, markup *InlineKeyboardMarkup) error {
+	_, err := c.SendPhotoBytesWithMarkupID(chatID, replyToID, filename, data, caption, markup)
+	return err
+}
+
+func (c *Client) SendPhotoBytesWithMarkupID(chatID, replyToID int64, filename string, data []byte, caption string, markup *InlineKeyboardMarkup) (int64, error) {
 	fields := map[string]string{
 		"chat_id":    strconv.FormatInt(chatID, 10),
 		"parse_mode": "HTML",
@@ -513,7 +541,29 @@ func (c *Client) SendPhotoBytesWithMarkup(chatID, replyToID int64, filename stri
 			fields["reply_markup"] = string(b)
 		}
 	}
-	return c.postMultipart("sendPhoto", fields, "photo", filename, data)
+	return c.postMultipartWithID("sendPhoto", fields, "photo", filename, data)
+}
+
+// EditMessageMediaBytes replaces a photo message's image, caption, and inline keyboard in-place.
+func (c *Client) EditMessageMediaBytes(chatID, msgID int64, filename string, data []byte, caption string, markup *InlineKeyboardMarkup) error {
+	mediaObj := map[string]string{
+		"type":       "photo",
+		"media":      "attach://board",
+		"caption":    caption,
+		"parse_mode": "HTML",
+	}
+	mediaJSON, _ := json.Marshal(mediaObj)
+	fields := map[string]string{
+		"chat_id":    strconv.FormatInt(chatID, 10),
+		"message_id": strconv.FormatInt(msgID, 10),
+		"media":      string(mediaJSON),
+	}
+	if markup != nil {
+		if b, err := json.Marshal(markup); err == nil {
+			fields["reply_markup"] = string(b)
+		}
+	}
+	return c.postMultipart("editMessageMedia", fields, "board", filename, data)
 }
 
 func (c *Client) SendStickerBytes(chatID, replyToID int64, data []byte) error {

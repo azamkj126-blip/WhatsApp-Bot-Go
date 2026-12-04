@@ -7,6 +7,7 @@ import (
 	"image/color"
 	"image/png"
 	"math"
+	"math/rand"
 	"sort"
 	"strings"
 )
@@ -60,6 +61,7 @@ type ChessGame struct {
 	HalfMove    int
 	FullMove    int
 	Mode        string // "ai" or "pvp"
+	ELO         int    // target AI ELO (e.g. 400..2400)
 	WhiteID     int64
 	BlackID     int64
 	LastFrom    int
@@ -681,6 +683,99 @@ func (g *ChessGame) BestMove(depth int) (ChessMove, bool) {
 		}
 	}
 	return bestMove, true
+}
+
+// DifficultyLabelForELO returns a concise Arabic difficulty label for a given ELO rating.
+func DifficultyLabelForELO(elo int) string {
+	switch {
+	case elo < 700:
+		return "مبتدئ"
+	case elo < 1100:
+		return "متوسط"
+	case elo < 1500:
+		return "متقدم"
+	case elo < 1900:
+		return "خبير"
+	default:
+		return "أستاذ"
+	}
+}
+
+// BestMoveForELO selects an AI move scaled to the requested ELO rating (300..2500).
+func (g *ChessGame) BestMoveForELO(elo int) (ChessMove, bool) {
+	if elo <= 0 {
+		elo = g.ELO
+	}
+	if elo <= 0 {
+		elo = 1200
+	}
+	moves := g.LegalMoves()
+	if len(moves) == 0 {
+		return ChessMove{}, false
+	}
+	sort.Slice(moves, func(i, j int) bool {
+		return g.scoreMove(moves[i]) > g.scoreMove(moves[j])
+	})
+
+	depth := 3
+	window := 0
+	randomChance := 0
+	switch {
+	case elo < 700:
+		depth = 1
+		window = 280
+		randomChance = 35
+	case elo < 1100:
+		depth = 2
+		window = 130
+		randomChance = 15
+	case elo < 1500:
+		depth = 2
+		window = 45
+	case elo < 1900:
+		depth = 3
+		window = 15
+	default:
+		depth = 4
+		window = 0
+	}
+
+	if randomChance > 0 && rand.Intn(100) < randomChance {
+		return moves[rand.Intn(len(moves))], true
+	}
+
+	type scoredMove struct {
+		m   ChessMove
+		val int
+	}
+	var scored []scoredMove
+	bestVal := -999999
+	for _, m := range moves {
+		cp := g.clone()
+		cp.applyPseudo(m)
+		val := -cp.alphaBeta(depth-1, -999999, 999999)
+		scored = append(scored, scoredMove{m: m, val: val})
+		if val > bestVal {
+			bestVal = val
+		}
+	}
+	if window <= 0 {
+		for _, s := range scored {
+			if s.val == bestVal {
+				return s.m, true
+			}
+		}
+	}
+	var pool []ChessMove
+	for _, s := range scored {
+		if bestVal-s.val <= window {
+			pool = append(pool, s.m)
+		}
+	}
+	if len(pool) == 0 {
+		return moves[0], true
+	}
+	return pool[rand.Intn(len(pool))], true
 }
 
 // --- High-Resolution Tournament Board PNG Renderer (Zero Emojis) ---

@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"html"
 	"image"
 	"image/color"
 	"image/jpeg"
@@ -1114,7 +1115,49 @@ var (
 	reMPCover   = regexp.MustCompile(`(?is)href="(/manga/\d+/[^"]+)"[^>]*>.*?data-src="([^"]+)"`)
 	reMPChapter = regexp.MustCompile(`(?is)<a[^>]+href="(/chapters/[^"]+)"[^>]*>([^<]+)</a>`)
 	reMPPageImg = regexp.MustCompile(`data-src="(https?://[^"]+)"`)
+
+	reWCCard    = regexp.MustCompile(`(?is)<a[^>]+href="(https://weebcentral\.com/series/([A-Z0-9]+)/[^"]+)"[^>]*>.*?<img[^>]+src="([^"]+)"[^>]+alt="([^"]+?)\s+cover"`)
+	reWCChapter = regexp.MustCompile(`(?is)href="(/chapters/[A-Z0-9]+)"[^>]*>.*?<span[^>]*class=""[^>]*>([^<]+)</span>`)
+	reWCPageImg = regexp.MustCompile(`(?is)<img[^>]+src="(https?://[^"]+)"`)
 )
+
+func searchWeebCentral(query string) []MangaCandidate {
+	u := "https://weebcentral.com/search/data?text=" + url.QueryEscape(query) + "&sort=Best+Match&order=Descending&official=Any&anime=Any&adult=Any&display_mode=Full+Display"
+	req, err := http.NewRequest("GET", u, nil)
+	if err != nil {
+		return nil
+	}
+	req.Header.Set("User-Agent", "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 Chrome/125.0.0.0 Safari/537.36")
+	req.Header.Set("HX-Request", "true")
+	resp, err := mangaHTTP.Do(req)
+	if err != nil {
+		return nil
+	}
+	defer resp.Body.Close()
+	body, _ := io.ReadAll(io.LimitReader(resp.Body, 1024*1024))
+	var out []MangaCandidate
+	seen := make(map[string]bool)
+	for _, m := range reWCCard.FindAllStringSubmatch(string(body), -1) {
+		seriesID := strings.TrimSpace(m[2])
+		cover := strings.TrimSpace(m[3])
+		title := html.UnescapeString(strings.TrimSpace(m[4]))
+		if seriesID == "" || title == "" || seen[seriesID] {
+			continue
+		}
+		seen[seriesID] = true
+		out = append(out, MangaCandidate{
+			Source:   "weebcentral",
+			ID:       seriesID,
+			Title:    title,
+			Status:   "WeebCentral",
+			CoverURL: cover,
+		})
+		if len(out) >= 6 {
+			break
+		}
+	}
+	return out
+}
 
 func searchMangaPill(query string) []MangaCandidate {
 	u := "https://mangapill.com/search?q=" + url.QueryEscape(query)
@@ -1215,14 +1258,18 @@ func searchMangaDex(query string) []MangaCandidate {
 	return out
 }
 
-// SearchMangaListClean queries both MangaDex and MangaPill concurrently so licensed/popular series always have full chapters.
+// SearchMangaListClean queries MangaDex, WeebCentral, and MangaPill concurrently so licensed/popular series always have full chapters.
 func SearchMangaListClean(query string) ([]MangaCandidate, error) {
-	var dexRes, pillRes []MangaCandidate
+	var dexRes, wcRes, pillRes []MangaCandidate
 	var wg sync.WaitGroup
-	wg.Add(2)
+	wg.Add(3)
 	go func() {
 		defer wg.Done()
 		dexRes = searchMangaDex(query)
+	}()
+	go func() {
+		defer wg.Done()
+		wcRes = searchWeebCentral(query)
 	}()
 	go func() {
 		defer wg.Done()
@@ -1230,17 +1277,20 @@ func SearchMangaListClean(query string) ([]MangaCandidate, error) {
 	}()
 	wg.Wait()
 
+	// If user had a slight typo (e.g. "reper"), MangaDex often resolves the canonical English title;
+	// re-query WeebCentral with that canonical title so full chapters are available.
+	if len(wcRes) == 0 && len(dexRes) > 0 && !strings.EqualFold(dexRes[0].Title, query) {
+		wcRes = searchWeebCentral(dexRes[0].Title)
+	}
+
 	var combined []MangaCandidate
-	maxDex := 5
-	if len(dexRes) < maxDex {
-		maxDex = len(dexRes)
-	}
-	maxPill := 5
-	if len(pillRes) < maxPill {
-		maxPill = len(pillRes)
-	}
-	// Interleave top results from both sources
-	for i := 0; i < maxDex || i < maxPill; i++ {
+	maxDex := minInt(len(dexRes), 4)
+	maxWC := minInt(len(wcRes), 4)
+	maxPill := minInt(len(pillRes), 4)
+	for i := 0; i < maxDex || i < maxWC || i < maxPill; i++ {
+		if i < maxWC {
+			combined = append(combined, wcRes[i])
+		}
 		if i < maxDex {
 			combined = append(combined, dexRes[i])
 		}
@@ -1252,6 +1302,58 @@ func SearchMangaListClean(query string) ([]MangaCandidate, error) {
 		return nil, fmt.Errorf("لم يتم العثور على مانجا أو مانهوا بهذا الاسم")
 	}
 	return combined, nil
+}
+
+func minInt(a, b int) int {
+	if a < b {
+		return a
+	}
+	return b
+}
+
+func fetchWeebCentralChapters(seriesID string) ([]MangaChapterCandidate, error) {
+	u := "https://weebcentral.com/series/" + seriesID + "/full-chapter-list"
+	req, err := http.NewRequest("GET", u, nil)
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("User-Agent", "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 Chrome/125.0.0.0 Safari/537.36")
+	resp, err := mangaHTTP.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	body, _ := io.ReadAll(io.LimitReader(resp.Body, 4*1024*1024))
+	matches := reWCChapter.FindAllStringSubmatch(string(body), -1)
+	if len(matches) == 0 {
+		return nil, fmt.Errorf("لا توجد فصول متاحة")
+	}
+	var out []MangaChapterCandidate
+	seen := make(map[string]bool)
+	for _, m := range matches {
+		chPath := strings.TrimSpace(m[1])
+		label := strings.TrimSpace(m[2])
+		if chPath == "" || seen[chPath] {
+			continue
+		}
+		seen[chPath] = true
+		chNum := label
+		low := strings.ToLower(label)
+		for _, kw := range []string{"chapter", "episode", "ch."} {
+			if idx := strings.LastIndex(low, kw); idx >= 0 {
+				chNum = strings.TrimSpace(label[idx+len(kw):])
+				break
+			}
+		}
+		out = append(out, MangaChapterCandidate{
+			Source:  "weebcentral",
+			ID:      chPath,
+			Chapter: chNum,
+			Title:   label,
+			Lang:    "en",
+		})
+	}
+	return out, nil
 }
 
 func fetchMangaPillChapters(mangaPath string) ([]MangaChapterCandidate, error) {
@@ -1295,9 +1397,12 @@ func fetchMangaPillChapters(mangaPath string) ([]MangaChapterCandidate, error) {
 	return out, nil
 }
 
-// FetchMangaChaptersClean fetches all available chapters for a MangaCandidate (raising limit to 4000 and auto-falling back to MangaPill).
+// FetchMangaChaptersClean fetches all available chapters for a MangaCandidate (raising limit to 4000 and auto-merging WeebCentral/MangaPill when incomplete).
 func FetchMangaChaptersClean(cand MangaCandidate) ([]MangaChapterCandidate, error) {
-	if cand.Source == "mangapill" {
+	switch cand.Source {
+	case "weebcentral":
+		return fetchWeebCentralChapters(cand.ID)
+	case "mangapill":
 		return fetchMangaPillChapters(cand.ID)
 	}
 
@@ -1353,18 +1458,9 @@ func FetchMangaChaptersClean(cand MangaCandidate) ([]MangaChapterCandidate, erro
 		}
 	}
 
-	if len(all) == 0 && cand.Title != "" {
-		// Automatic fallback to MangaPill if MangaDex has 0 chapters (e.g. DMCA'd manhwa)
-		if pills := searchMangaPill(cand.Title); len(pills) > 0 {
-			if chs, err := fetchMangaPillChapters(pills[0].ID); err == nil && len(chs) > 0 {
-				return chs, nil
-			}
-		}
-		return nil, fmt.Errorf("لا توجد فصول متاحة لهذه المانجا")
-	}
-
 	entries := groupChaptersByLanguage(all)
 	var out []MangaChapterCandidate
+	enCount := 0
 	for _, e := range entries {
 		if e.Ar != nil {
 			out = append(out, MangaChapterCandidate{
@@ -1373,13 +1469,117 @@ func FetchMangaChaptersClean(cand MangaCandidate) ([]MangaChapterCandidate, erro
 			})
 		}
 		if e.En != nil {
+			enCount++
 			out = append(out, MangaChapterCandidate{
 				Source: "mangadex", ID: e.En.ID, BackupIDs: e.En.BackupIDs,
 				Chapter: e.En.Chapter, Title: e.En.Title, Lang: "en", Pages: e.En.Pages,
 			})
 		}
 	}
+
+	// If MangaDex has incomplete English chapters (e.g. only 3 chapters for Reaper of the Drifting Moon),
+	// enrich from WeebCentral or MangaPill so all chapters are available.
+	if enCount < 20 && cand.Title != "" {
+		var altChs []MangaChapterCandidate
+		if wcs := searchWeebCentral(cand.Title); len(wcs) > 0 {
+			if chs, err := fetchWeebCentralChapters(wcs[0].ID); err == nil && len(chs) > enCount {
+				altChs = chs
+			}
+		}
+		if len(altChs) <= enCount {
+			if pills := searchMangaPill(cand.Title); len(pills) > 0 {
+				if chs, err := fetchMangaPillChapters(pills[0].ID); err == nil && len(chs) > enCount {
+					altChs = chs
+				}
+			}
+		}
+		if len(altChs) > enCount {
+			// Keep Arabic chapters from MangaDex, replace partial EN list with full EN list
+			var merged []MangaChapterCandidate
+			for _, c := range out {
+				if c.Lang == "ar" {
+					merged = append(merged, c)
+				}
+			}
+			merged = append(merged, altChs...)
+			out = merged
+		}
+	}
+
+	if len(out) == 0 {
+		return nil, fmt.Errorf("لا توجد فصول متاحة لهذه المانجا")
+	}
 	return out, nil
+}
+
+func downloadImageURLs(imgURLs []string, referer string) ([][]byte, error) {
+	pages := make([][]byte, len(imgURLs))
+	var wg sync.WaitGroup
+	sem := make(chan struct{}, 6)
+	for i, imgURL := range imgURLs {
+		wg.Add(1)
+		go func(idx int, u string) {
+			defer wg.Done()
+			sem <- struct{}{}
+			defer func() { <-sem }()
+			ireq, err := http.NewRequest("GET", u, nil)
+			if err != nil {
+				return
+			}
+			ireq.Header.Set("User-Agent", "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 Chrome/125.0.0.0 Safari/537.36")
+			if referer != "" {
+				ireq.Header.Set("Referer", referer)
+			}
+			iresp, err := mangaHTTP.Do(ireq)
+			if err != nil {
+				return
+			}
+			defer iresp.Body.Close()
+			if iresp.StatusCode == 200 {
+				data, _ := io.ReadAll(io.LimitReader(iresp.Body, 8*1024*1024))
+				if len(data) > 500 {
+					pages[idx] = data
+				}
+			}
+		}(i, imgURL)
+	}
+	wg.Wait()
+
+	var valid [][]byte
+	for _, p := range pages {
+		if len(p) > 0 {
+			valid = append(valid, p)
+		}
+	}
+	if len(valid) == 0 {
+		return nil, fmt.Errorf("فشل تحميل صور الفصل")
+	}
+	return valid, nil
+}
+
+func downloadWeebCentralPages(chPath string) ([][]byte, error) {
+	u := "https://weebcentral.com" + chPath + "/images?is_prev=False&current_page=1&reading_style=long_strip"
+	req, err := http.NewRequest("GET", u, nil)
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("User-Agent", "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 Chrome/125.0.0.0 Safari/537.36")
+	req.Header.Set("HX-Request", "true")
+	resp, err := mangaHTTP.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	body, _ := io.ReadAll(io.LimitReader(resp.Body, 2*1024*1024))
+	matches := reWCPageImg.FindAllStringSubmatch(string(body), -1)
+	if len(matches) == 0 {
+		return nil, fmt.Errorf("لم يتم العثور على صفحات الفصل")
+	}
+	var urls []string
+	for _, m := range matches {
+		urls = append(urls, m[1])
+	}
+	return downloadImageURLs(urls, "https://weebcentral.com/")
 }
 
 func downloadMangaPillPages(chPath string) ([][]byte, error) {
@@ -1398,50 +1598,14 @@ func downloadMangaPillPages(chPath string) ([][]byte, error) {
 	if len(matches) == 0 {
 		return nil, fmt.Errorf("لم يتم العثور على صفحات الفصل")
 	}
-
-	pages := make([][]byte, len(matches))
-	var wg sync.WaitGroup
-	sem := make(chan struct{}, 6)
-	for i, m := range matches {
-		wg.Add(1)
-		go func(idx int, imgURL string) {
-			defer wg.Done()
-			sem <- struct{}{}
-			defer func() { <-sem }()
-			ireq, err := http.NewRequest("GET", imgURL, nil)
-			if err != nil {
-				return
-			}
-			ireq.Header.Set("User-Agent", "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 Chrome/125.0.0.0 Safari/537.36")
-			ireq.Header.Set("Referer", "https://mangapill.com/")
-			iresp, err := mangaHTTP.Do(ireq)
-			if err != nil {
-				return
-			}
-			defer iresp.Body.Close()
-			if iresp.StatusCode == 200 {
-				data, _ := io.ReadAll(io.LimitReader(iresp.Body, 8*1024*1024))
-				if len(data) > 500 {
-					pages[idx] = data
-				}
-			}
-		}(i, m[1])
+	var urls []string
+	for _, m := range matches {
+		urls = append(urls, m[1])
 	}
-	wg.Wait()
-
-	var valid [][]byte
-	for _, p := range pages {
-		if len(p) > 0 {
-			valid = append(valid, p)
-		}
-	}
-	if len(valid) == 0 {
-		return nil, fmt.Errorf("فشل تحميل صور الفصل")
-	}
-	return valid, nil
+	return downloadImageURLs(urls, "https://mangapill.com/")
 }
 
-// BuildMangaChapterPDFBytes downloads chapter pages from MangaDex or MangaPill and builds a PDF document.
+// BuildMangaChapterPDFBytes downloads chapter pages from WeebCentral, MangaPill, or MangaDex and builds a PDF document.
 func BuildMangaChapterPDFBytes(mangaTitle string, ch MangaChapterCandidate) ([]byte, string, error) {
 	defer debug.FreeOSMemory()
 	safe := strings.ReplaceAll(mangaTitle, "/", "-")
@@ -1449,8 +1613,14 @@ func BuildMangaChapterPDFBytes(mangaTitle string, ch MangaChapterCandidate) ([]b
 		safe = "Manga"
 	}
 
-	if ch.Source == "mangapill" {
-		pages, err := downloadMangaPillPages(ch.ID)
+	if ch.Source == "weebcentral" || ch.Source == "mangapill" {
+		var pages [][]byte
+		var err error
+		if ch.Source == "weebcentral" {
+			pages, err = downloadWeebCentralPages(ch.ID)
+		} else {
+			pages, err = downloadMangaPillPages(ch.ID)
+		}
 		if err != nil {
 			return nil, "", err
 		}

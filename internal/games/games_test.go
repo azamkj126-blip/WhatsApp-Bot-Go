@@ -107,6 +107,19 @@ func TestChessLegalMovesSpecialsCheckmateAndPNG(t *testing.T) {
 		t.Fatalf("expected BestMove result to be playable")
 	}
 
+	// 6. ELO-scaled Chess AI
+	for _, elo := range []int{500, 1200, 2000} {
+		eg := NewChessGame("ai", 1)
+		eg.ELO = elo
+		if !eg.PlayUCI("e2e4") {
+			t.Fatalf("expected e2e4 legal")
+		}
+		em, ok := eg.BestMoveForELO(elo)
+		if !ok || !eg.MakeMove(em) {
+			t.Fatalf("expected legal BestMoveForELO(%d)", elo)
+		}
+	}
+
 	pngData, err := aiGame.RenderBoardPNG()
 	if err != nil {
 		t.Fatalf("RenderBoardPNG error: %v", err)

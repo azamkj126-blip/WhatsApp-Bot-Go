@@ -184,12 +184,25 @@ async def process_event(client: TelegramClient, event):
     else:
         pending_chats.discard(event.chat_id)
 
+    edit_last = bool(res.get("edit_last"))
+    if not hasattr(process_event, "last_game_msg"):
+        process_event.last_game_msg = {}
+
     for item in res.get("items") or []:
         kind = item.get("kind")
         caption = item.get("text") or ""
         if kind == "text":
+            if edit_last and event.chat_id in process_event.last_game_msg:
+                try:
+                    await client.edit_message(event.chat_id, process_event.last_game_msg[event.chat_id], caption[:3800])
+                    continue
+                except Exception:
+                    pass
             for i in range(0, len(caption), 3800):
-                record_sent(await event.reply(caption[i:i + 3800]))
+                sent = await event.reply(caption[i:i + 3800])
+                record_sent(sent)
+                if res.get("expect_reply"):
+                    process_event.last_game_msg[event.chat_id] = sent.id
         elif kind == "album":
             for alb_idx, album in enumerate(item.get("albums") or []):
                 files = []
@@ -213,6 +226,12 @@ async def process_event(client: TelegramClient, event):
             raw = base64.b64decode(item["file_b64"])
             bio = io.BytesIO(raw)
             bio.name = item.get("filename") or "file.bin"
+            if edit_last and kind == "photo" and event.chat_id in process_event.last_game_msg:
+                try:
+                    await client.edit_message(event.chat_id, process_event.last_game_msg[event.chat_id], text=caption, file=bio)
+                    continue
+                except Exception:
+                    bio.seek(0)
             kwargs = {"caption": caption, "reply_to": event.id}
             if kind == "voice":
                 kwargs["voice_note"] = True
@@ -220,6 +239,11 @@ async def process_event(client: TelegramClient, event):
                 kwargs["force_document"] = True
             sent = await client.send_file(event.chat_id, bio, **kwargs)
             record_sent(sent)
+            if kind == "photo" and res.get("expect_reply"):
+                process_event.last_game_msg[event.chat_id] = sent.id
+
+    if not res.get("expect_reply"):
+        process_event.last_game_msg.pop(event.chat_id, None)
 
 
 async def main():

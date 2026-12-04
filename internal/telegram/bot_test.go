@@ -54,6 +54,8 @@ func TestMenus_ZeroEmojis(t *testing.T) {
 		akiQuestionKeyboard(true),
 		xoModeKeyboard(),
 		chessModeKeyboard(),
+		onlineRoomMenuKeyboard("chess"),
+		onlineRoomMenuKeyboard("xo"),
 		quranJuzKeyboard(1),
 		quranJuzKeyboard(2),
 	}

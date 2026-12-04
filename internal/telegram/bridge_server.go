@@ -36,6 +36,7 @@ type DispatchMediaItem struct {
 type DispatchResponse struct {
 	Handled     bool                `json:"handled"`
 	ExpectReply bool                `json:"expect_reply,omitempty"`
+	EditLast    bool                `json:"edit_last,omitempty"`
 	Items       []DispatchMediaItem `json:"items,omitempty"`
 }
 
@@ -290,6 +291,41 @@ func DispatchUserbotCommand(req DispatchRequest) DispatchResponse {
 				}
 				return promptItem(formatUserbotAkiQuestion(pend.Aki))
 			}
+		case "xo_diff":
+			diff := ""
+			switch strings.ToLower(clean) {
+			case "1", "سهل", "easy":
+				diff = "easy"
+			case "2", "متوسط", "medium":
+				diff = "medium"
+			case "3", "مستحيل", "صعب", "hard":
+				diff = "hard"
+			}
+			if diff != "" {
+				g := games.NewXOGame("ai", 0)
+				g.Difficulty = diff
+				ubPendingMu.Lock()
+				ubPending[req.ChatID] = userbotPending{Kind: "xo", XO: g}
+				ubPendingMu.Unlock()
+				return DispatchResponse{Handled: true, ExpectReply: true, EditLast: true, Items: []DispatchMediaItem{{Kind: "text", Text: formatUserbotXOBoard(g)}}}
+			}
+		case "chess_elo":
+			elo, err := strconv.Atoi(strings.TrimSpace(clean))
+			if err != nil || elo < 300 || elo > 2500 {
+				return promptItem("أرسل رقم ELO صحيح بين 400 و 2400 (مثال: 1200):")
+			}
+			g := games.NewChessGame("ai", 0)
+			g.ELO = elo
+			ubPendingMu.Lock()
+			ubPending[req.ChatID] = userbotPending{Kind: "chess", Chess: g}
+			ubPendingMu.Unlock()
+			caption := fmt.Sprintf("[ شطرنج — %s (ELO %d) ]\n----------------------\nدورك (الأبيض) — أرسل نقلتك بصيغة UCI مثل: e2e4\n(أو .انسحاب للإنهاء)", games.DifficultyLabelForELO(elo), elo)
+			if pngBytes, err := g.RenderBoardPNG(); err == nil && len(pngBytes) > 0 {
+				return DispatchResponse{Handled: true, ExpectReply: true, Items: []DispatchMediaItem{
+					{Kind: "photo", FileB64: base64.StdEncoding.EncodeToString(pngBytes), Filename: "chess.png", Text: caption},
+				}}
+			}
+			return promptItem(caption)
 		case "xo":
 			if clean == "انسحاب" || clean == "خروج" || clean == "الغاء" || clean == "إلغاء" {
 				clearUserbotPending(req.ChatID)
@@ -306,12 +342,12 @@ func DispatchUserbotCommand(req DispatchRequest) DispatchResponse {
 				}
 				if pend.XO.Winner != "" {
 					clearUserbotPending(req.ChatID)
-					return textItem(formatUserbotXOBoard(pend.XO))
+					return DispatchResponse{Handled: true, ExpectReply: false, EditLast: true, Items: []DispatchMediaItem{{Kind: "text", Text: formatUserbotXOBoard(pend.XO)}}}
 				}
 				ubPendingMu.Lock()
 				ubPending[req.ChatID] = pend
 				ubPendingMu.Unlock()
-				return promptItem(formatUserbotXOBoard(pend.XO))
+				return DispatchResponse{Handled: true, ExpectReply: true, EditLast: true, Items: []DispatchMediaItem{{Kind: "text", Text: formatUserbotXOBoard(pend.XO)}}}
 			}
 		case "chess":
 			if clean == "انسحاب" || clean == "خروج" || clean == "الغاء" || clean == "إلغاء" {
@@ -323,12 +359,12 @@ func DispatchUserbotCommand(req DispatchRequest) DispatchResponse {
 				if !pend.Chess.PlayUCI(uci) {
 					return promptItem("نقلة غير قانونية. أرسل النقلة بصيغة UCI مثل: e2e4 (أو .انسحاب للإنهاء)")
 				}
-				if pend.Chess.Status == "playing" {
-					if m, ok := pend.Chess.BestMove(3); ok {
+				if pend.Chess.Status == "" {
+					if m, ok := pend.Chess.BestMoveForELO(pend.Chess.ELO); ok {
 						pend.Chess.MakeMove(m)
 					}
 				}
-				expect := pend.Chess.Status == "playing"
+				expect := pend.Chess.Status == ""
 				if !expect {
 					clearUserbotPending(req.ChatID)
 				} else {
@@ -336,7 +372,7 @@ func DispatchUserbotCommand(req DispatchRequest) DispatchResponse {
 					ubPending[req.ChatID] = pend
 					ubPendingMu.Unlock()
 				}
-				caption := "[ شطرنج — ضد الذكاء الاصطناعي ]\n----------------------\n"
+				caption := fmt.Sprintf("[ شطرنج — ELO %d ]\n----------------------\n", pend.Chess.ELO)
 				if !expect {
 					caption += "انتهت المباراة (" + pend.Chess.Status + ")"
 				} else if pend.Chess.InCheck(pend.Chess.Turn) {
@@ -345,11 +381,11 @@ func DispatchUserbotCommand(req DispatchRequest) DispatchResponse {
 					caption += "دورك (الأبيض) — أرسل نقلتك مثل: e2e4"
 				}
 				if pngBytes, err := pend.Chess.RenderBoardPNG(); err == nil && len(pngBytes) > 0 {
-					return DispatchResponse{Handled: true, ExpectReply: expect, Items: []DispatchMediaItem{
+					return DispatchResponse{Handled: true, ExpectReply: expect, EditLast: true, Items: []DispatchMediaItem{
 						{Kind: "photo", FileB64: base64.StdEncoding.EncodeToString(pngBytes), Filename: "chess.png", Text: caption},
 					}}
 				}
-				return DispatchResponse{Handled: true, ExpectReply: expect, Items: []DispatchMediaItem{
+				return DispatchResponse{Handled: true, ExpectReply: expect, EditLast: true, Items: []DispatchMediaItem{
 					{Kind: "text", Text: caption},
 				}}
 			}
@@ -645,24 +681,16 @@ func DispatchUserbotCommand(req DispatchRequest) DispatchResponse {
 		return textItem("تم إنهاء اللعبة الحالية.")
 
 	case ".اكس", ".اكس او", ".xo", "/xo":
-		g := games.NewXOGame("ai", 0)
 		ubPendingMu.Lock()
-		ubPending[req.ChatID] = userbotPending{Kind: "xo", XO: g}
+		ubPending[req.ChatID] = userbotPending{Kind: "xo_diff"}
 		ubPendingMu.Unlock()
-		return promptItem(formatUserbotXOBoard(g))
+		return promptItem("[ X - O — اختر الصعوبة ]\n----------------------\n1. سهل\n2. متوسط\n3. مستحيل\n\nأرسل الرقم (1 أو 2 أو 3):")
 
 	case ".شطرنج", "/chess":
-		g := games.NewChessGame("ai", 0)
 		ubPendingMu.Lock()
-		ubPending[req.ChatID] = userbotPending{Kind: "chess", Chess: g}
+		ubPending[req.ChatID] = userbotPending{Kind: "chess_elo"}
 		ubPendingMu.Unlock()
-		caption := "[ شطرنج — ضد الذكاء الاصطناعي ]\n----------------------\nدورك (الأبيض) — أرسل نقلتك بصيغة UCI مثل: e2e4\n(أو .انسحاب للإنهاء)"
-		if pngBytes, err := g.RenderBoardPNG(); err == nil && len(pngBytes) > 0 {
-			return DispatchResponse{Handled: true, ExpectReply: true, Items: []DispatchMediaItem{
-				{Kind: "photo", FileB64: base64.StdEncoding.EncodeToString(pngBytes), Filename: "chess.png", Text: caption},
-			}}
-		}
-		return promptItem(caption)
+		return promptItem("[ الشطرنج الاحترافي ]\n----------------------\nاكتب مستوى الـ ELO الذي تريده من 400 إلى 2400 (مثال: 1200):")
 
 	// Section 06: Religious (NO Seerah)
 	case ".قران", ".قرآن", "/quran":

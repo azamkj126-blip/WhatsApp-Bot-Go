@@ -97,8 +97,13 @@ func pickMangaTitle(attrs struct {
 	Status    string              `json:"status"`
 	Year      int                 `json:"year"`
 }) string {
-	for _, lang := range []string{"ar", "en", "ja-ro", "ko-ro"} {
+	for _, lang := range []string{"ar", "en"} {
 		if t := strings.TrimSpace(attrs.Title[lang]); t != "" {
+			return t
+		}
+	}
+	for _, alt := range attrs.AltTitles {
+		if t := strings.TrimSpace(alt["ar"]); t != "" {
 			return t
 		}
 	}
@@ -106,7 +111,9 @@ func pickMangaTitle(attrs struct {
 		if t := strings.TrimSpace(alt["en"]); t != "" {
 			return t
 		}
-		if t := strings.TrimSpace(alt["ar"]); t != "" {
+	}
+	for _, lang := range []string{"ja-ro", "ko-ro"} {
+		if t := strings.TrimSpace(attrs.Title[lang]); t != "" {
 			return t
 		}
 	}

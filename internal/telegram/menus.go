@@ -286,10 +286,18 @@ func xoModeKeyboard() *InlineKeyboardMarkup {
 	return &InlineKeyboardMarkup{
 		InlineKeyboard: [][]InlineKeyboardButton{
 			{
-				{Text: "ضد البوت (AI)", CallbackData: "xo:start:ai"},
-				{Text: "ضد صديق (لاعبين)", CallbackData: "xo:start:pvp"},
+				{Text: "سهل", CallbackData: "xo:start:easy"},
+				{Text: "متوسط", CallbackData: "xo:start:medium"},
+				{Text: "مستحيل", CallbackData: "xo:start:hard"},
 			},
-			{{Text: "رجوع للقائمة", CallbackData: "menu:home"}},
+			{
+				{Text: "تحدي صديق أونلاين", CallbackData: "online:menu:xo"},
+				{Text: "لاعبين (نفس المحادثة)", CallbackData: "xo:start:pvp"},
+			},
+			{
+				{Text: "اسمي المحفوظ", CallbackData: "online:setname"},
+				{Text: "رجوع للقائمة", CallbackData: "menu:home"},
+			},
 		},
 	}
 }
@@ -327,10 +335,37 @@ func chessModeKeyboard() *InlineKeyboardMarkup {
 	return &InlineKeyboardMarkup{
 		InlineKeyboard: [][]InlineKeyboardButton{
 			{
-				{Text: "ضد البوت (AI)", CallbackData: "chess:start:ai"},
-				{Text: "ضد صديق (لاعبين)", CallbackData: "chess:start:pvp"},
+				{Text: "تحديد مستوى ELO يدوياً", CallbackData: "chess:askelo"},
 			},
-			{{Text: "رجوع للقائمة", CallbackData: "menu:home"}},
+			{
+				{Text: "مبتدئ (600)", CallbackData: "chess:elo:600"},
+				{Text: "متوسط (1200)", CallbackData: "chess:elo:1200"},
+				{Text: "أستاذ (2000)", CallbackData: "chess:elo:2000"},
+			},
+			{
+				{Text: "تحدي صديق أونلاين", CallbackData: "online:menu:chess"},
+				{Text: "لاعبين (نفس المحادثة)", CallbackData: "chess:start:pvp"},
+			},
+			{
+				{Text: "اسمي المحفوظ", CallbackData: "online:setname"},
+				{Text: "رجوع للقائمة", CallbackData: "menu:home"},
+			},
+		},
+	}
+}
+
+func onlineRoomMenuKeyboard(gameType string) *InlineKeyboardMarkup {
+	return &InlineKeyboardMarkup{
+		InlineKeyboard: [][]InlineKeyboardButton{
+			{
+				{Text: "إنشاء غرفة جديدة", CallbackData: "online:create:" + gameType},
+				{Text: "انضمام بكود الغرفة", CallbackData: "online:join:" + gameType},
+			},
+			{
+				{Text: "دعوة صديق باليوزرنيم", CallbackData: "online:invite:" + gameType},
+				{Text: "تغيير اسمي المحفوظ", CallbackData: "online:setname"},
+			},
+			{{Text: "رجوع", CallbackData: gameType + ":menu"}},
 		},
 	}
 }

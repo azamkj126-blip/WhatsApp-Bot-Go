@@ -2,15 +2,16 @@ package games
 
 import "math/rand"
 
-// XOGame represents an interactive 3x3 Tic-Tac-Toe game with unbeatable Minimax AI or 2-player PvP.
+// XOGame represents an interactive 3x3 Tic-Tac-Toe game with configurable AI difficulty or 2-player PvP.
 type XOGame struct {
-	Board   [9]string // "", "X", "O"
-	Turn    string    // "X" or "O"
-	Mode    string    // "ai" or "pvp"
-	PlayerX int64
-	PlayerO int64
-	Winner  string // "", "X", "O", "draw"
-	WinLine [3]int
+	Board      [9]string // "", "X", "O"
+	Turn       string    // "X" or "O"
+	Mode       string    // "ai" or "pvp"
+	Difficulty string    // "easy", "medium", "hard"
+	PlayerX    int64
+	PlayerO    int64
+	Winner     string // "", "X", "O", "draw"
+	WinLine    [3]int
 }
 
 var xoWinLines = [8][3]int{
@@ -117,10 +118,29 @@ func minimaxXO(b *[9]string, depth int, isMax bool, aiMark, humanMark string) in
 	return best
 }
 
-// BestAIMove computes an optimal Minimax move for "O" (or current Turn).
+// BestAIMove computes an AI move scaled by g.Difficulty ("easy", "medium", "hard").
 func (g *XOGame) BestAIMove() int {
 	if g.Winner != "" {
 		return -1
+	}
+	var avail []int
+	for i := 0; i < 9; i++ {
+		if g.Board[i] == "" {
+			avail = append(avail, i)
+		}
+	}
+	if len(avail) == 0 {
+		return -1
+	}
+	switch g.Difficulty {
+	case "easy":
+		if rand.Intn(100) < 75 {
+			return avail[rand.Intn(len(avail))]
+		}
+	case "medium":
+		if rand.Intn(100) < 40 {
+			return avail[rand.Intn(len(avail))]
+		}
 	}
 	aiMark := g.Turn
 	humanMark := "X"

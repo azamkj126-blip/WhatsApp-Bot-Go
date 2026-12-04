@@ -54,37 +54,46 @@ type tgWikiAltEntry struct {
 	Lang  string
 }
 
+type tgPendingAction struct {
+	Kind  string // "chess_elo", "set_username", "join_room", "invite_user"
+	Extra string // gameType ("chess" or "xo") or return target
+}
+
 // Bot orchestrates Telegram Bot API updates with clickable inline buttons (zero emojis).
 type Bot struct {
-	Client       *Client
-	botUsername  string
-	mu           sync.RWMutex
-	pinSessions  map[string]pinSession
-	akiSessions  map[string]*commands.AkiCleanState
-	xoSessions   map[string]*games.XOGame
-	chessSess    map[string]*games.ChessGame
-	mangaSess    map[string]*tgMangaSession
-	novelSess    map[string]*tgNovelSession
-	mailSess     map[string]tgTempMailSession
-	packSess     map[int64]*tgStickerPackSession
-	wikiAlts     map[string]tgWikiAltEntry
-	pinRefresh   map[string]pinSession
+	Client        *Client
+	botUsername   string
+	mu            sync.RWMutex
+	pinSessions   map[string]pinSession
+	akiSessions   map[string]*commands.AkiCleanState
+	xoSessions    map[string]*games.XOGame
+	chessSess     map[string]*games.ChessGame
+	chessMsgIDs   map[string]int64
+	pendingAction map[int64]tgPendingAction
+	mangaSess     map[string]*tgMangaSession
+	novelSess     map[string]*tgNovelSession
+	mailSess      map[string]tgTempMailSession
+	packSess      map[int64]*tgStickerPackSession
+	wikiAlts      map[string]tgWikiAltEntry
+	pinRefresh    map[string]pinSession
 }
 
 // NewBot initializes a Bot instance with a Bot API token.
 func NewBot(token string) *Bot {
 	return &Bot{
-		Client:      NewClient(token),
-		pinSessions: make(map[string]pinSession),
-		akiSessions: make(map[string]*commands.AkiCleanState),
-		xoSessions:  make(map[string]*games.XOGame),
-		chessSess:   make(map[string]*games.ChessGame),
-		mangaSess:   make(map[string]*tgMangaSession),
-		novelSess:   make(map[string]*tgNovelSession),
-		mailSess:    make(map[string]tgTempMailSession),
-		packSess:    make(map[int64]*tgStickerPackSession),
-		wikiAlts:    make(map[string]tgWikiAltEntry),
-		pinRefresh:  make(map[string]pinSession),
+		Client:        NewClient(token),
+		pinSessions:   make(map[string]pinSession),
+		akiSessions:   make(map[string]*commands.AkiCleanState),
+		xoSessions:    make(map[string]*games.XOGame),
+		chessSess:     make(map[string]*games.ChessGame),
+		chessMsgIDs:   make(map[string]int64),
+		pendingAction: make(map[int64]tgPendingAction),
+		mangaSess:     make(map[string]*tgMangaSession),
+		novelSess:     make(map[string]*tgNovelSession),
+		mailSess:      make(map[string]tgTempMailSession),
+		packSess:      make(map[int64]*tgStickerPackSession),
+		wikiAlts:      make(map[string]tgWikiAltEntry),
+		pinRefresh:    make(map[string]pinSession),
 	}
 }
 
@@ -570,43 +579,84 @@ func (b *Bot) handleCallback(cq *CallbackQuery) {
 		editCurrent("تم إنهاء لعبة أكيناتور.", categoryMenuKeyboard("5"))
 
 	case data == "xo:menu":
-		editCurrent("<b>[ لعبة X - O ]</b>\n━━━━━━━━━━━━━━━━━━━━━━\nاختر نمط اللعب:", xoModeKeyboard())
+		editCurrent("<b>[ لعبة X - O ]</b>\n━━━━━━━━━━━━━━━━━━━━━━\nاختر الصعوبة أو نمط اللعب:", xoModeKeyboard())
 
 	case strings.HasPrefix(data, "xo:start:"):
-		mode := strings.TrimPrefix(data, "xo:start:")
-		if mode != "pvp" {
-			mode = "ai"
+		arg := strings.TrimPrefix(data, "xo:start:")
+		mode := "ai"
+		diff := "hard"
+		modeName := "مستحيل (AI)"
+		switch arg {
+		case "easy":
+			diff = "easy"
+			modeName = "سهل (AI)"
+		case "medium":
+			diff = "medium"
+			modeName = "متوسط (AI)"
+		case "hard", "ai":
+			diff = "hard"
+			modeName = "مستحيل (AI)"
+		case "pvp":
+			mode = "pvp"
+			modeName = "ضد صديق (لاعبين)"
 		}
 		gid := strconv.FormatInt(time.Now().UnixNano(), 36)
 		g := games.NewXOGame(mode, cq.From.ID)
+		g.Difficulty = diff
 		b.mu.Lock()
 		b.xoSessions[gid] = g
 		b.mu.Unlock()
-		modeName := "ضد البوت"
-		if mode == "pvp" {
-			modeName = "ضد صديق (لاعبين)"
-		}
 		editCurrent(fmt.Sprintf("<b>[ لعبة X - O — %s ]</b>\n━━━━━━━━━━━━━━━━━━━━━━\nالدور الحالي: <b>X</b>", modeName), xoBoardKeyboard(g, gid))
 
 	case strings.HasPrefix(data, "xo:play:"):
 		parts := strings.Split(data, ":")
-		if len(parts) != 4 {
+		if len(parts) < 4 {
 			return
 		}
-		gid := parts[2]
-		pos, _ := strconv.Atoi(parts[3])
+		var gid string
+		var pos int
+		if parts[2] == "room" && len(parts) == 5 {
+			gid = "room:" + parts[3]
+			pos, _ = strconv.Atoi(parts[4])
+		} else {
+			gid = parts[2]
+			pos, _ = strconv.Atoi(parts[3])
+		}
+		var room *OnlineRoom
+		if strings.HasPrefix(gid, "room:") {
+			room = globalPlayers.GetRoom(strings.TrimPrefix(gid, "room:"))
+			if room == nil || room.XO == nil {
+				return
+			}
+		}
 		b.mu.Lock()
-		g := b.xoSessions[gid]
+		var g *games.XOGame
+		if room != nil {
+			g = room.XO
+		} else {
+			g = b.xoSessions[gid]
+		}
 		if g == nil || g.Winner != "" {
 			b.mu.Unlock()
 			return
 		}
-		if g.Mode == "pvp" && g.Turn == "O" && g.PlayerO == 0 && cq.From.ID != g.PlayerX {
-			g.PlayerO = cq.From.ID
-		}
-		if g.Mode == "ai" && cq.From.ID != g.PlayerX {
-			b.mu.Unlock()
-			return
+		if room != nil {
+			if room.GuestID == 0 {
+				b.mu.Unlock()
+				return
+			}
+			if (g.Turn == "X" && cq.From.ID != room.HostID) || (g.Turn == "O" && cq.From.ID != room.GuestID) {
+				b.mu.Unlock()
+				return
+			}
+		} else {
+			if g.Mode == "pvp" && g.Turn == "O" && g.PlayerO == 0 && cq.From.ID != g.PlayerX {
+				g.PlayerO = cq.From.ID
+			}
+			if g.Mode == "ai" && cq.From.ID != g.PlayerX {
+				b.mu.Unlock()
+				return
+			}
 		}
 		if !g.Play(pos) {
 			b.mu.Unlock()
@@ -632,10 +682,42 @@ func (b *Bot) handleCallback(cq *CallbackQuery) {
 		case "draw":
 			status = "النتيجة: <b>تعادل</b>"
 		}
-		editCurrent("<b>[ لعبة X - O ]</b>\n━━━━━━━━━━━━━━━━━━━━━━\n"+status, xoBoardKeyboard(g, gid))
+		header := "<b>[ لعبة X - O ]</b>\n━━━━━━━━━━━━━━━━━━━━━━\n"
+		if room != nil {
+			header = fmt.Sprintf("<b>[ X - O أونلاين | %s ضد %s ]</b>\n━━━━━━━━━━━━━━━━━━━━━━\n", escHTML(room.HostName), escHTML(room.GuestName))
+			mk := xoBoardKeyboard(g, gid)
+			if room.HostChatID != 0 && room.HostMsgID != 0 {
+				_ = b.Client.EditMessageText(room.HostChatID, room.HostMsgID, header+status, mk)
+			}
+			if room.GuestChatID != 0 && room.GuestMsgID != 0 {
+				_ = b.Client.EditMessageText(room.GuestChatID, room.GuestMsgID, header+status, mk)
+			}
+			return
+		}
+		editCurrent(header+status, xoBoardKeyboard(g, gid))
 
 	case data == "chess:menu":
-		editCurrent("<b>[ الشطرنج الاحترافي ]</b>\n━━━━━━━━━━━━━━━━━━━━━━\nاختر نمط اللعب:", chessModeKeyboard())
+		editCurrent("<b>[ الشطرنج الاحترافي ]</b>\n━━━━━━━━━━━━━━━━━━━━━━\nاختر الصعوبة (ELO) أو اللعب أونلاين:", chessModeKeyboard())
+
+	case data == "chess:askelo":
+		b.mu.Lock()
+		b.pendingAction[cq.From.ID] = tgPendingAction{Kind: "chess_elo"}
+		b.mu.Unlock()
+		editCurrent("<b>[ تحديد مستوى الشطرنج (ELO) ]</b>\n━━━━━━━━━━━━━━━━━━━━━━\nأرسل رقم ELO الذي تريده من <b>400</b> إلى <b>2400</b> (مثال: 1200):", backToMenuKeyboard())
+
+	case strings.HasPrefix(data, "chess:elo:"):
+		elo, _ := strconv.Atoi(strings.TrimPrefix(data, "chess:elo:"))
+		if elo < 300 || elo > 2500 {
+			elo = 1200
+		}
+		gid := strconv.FormatInt(time.Now().UnixNano(), 36)
+		g := games.NewChessGame("ai", cq.From.ID)
+		g.ELO = elo
+		b.mu.Lock()
+		b.chessSess[gid] = g
+		b.chessSess["chat:"+chatKey] = g
+		b.mu.Unlock()
+		b.sendChessBoard(chatID, msgID, g, gid, fmt.Sprintf("المستوى: %s (ELO %d) — دور الأبيض (أنت)", games.DifficultyLabelForELO(elo), elo))
 
 	case strings.HasPrefix(data, "chess:start:"):
 		mode := strings.TrimPrefix(data, "chess:start:")
@@ -644,35 +726,49 @@ func (b *Bot) handleCallback(cq *CallbackQuery) {
 		}
 		gid := strconv.FormatInt(time.Now().UnixNano(), 36)
 		g := games.NewChessGame(mode, cq.From.ID)
+		g.ELO = 1200
 		b.mu.Lock()
 		b.chessSess[gid] = g
 		b.chessSess["chat:"+chatKey] = g
 		b.mu.Unlock()
 		b.sendChessBoard(chatID, msgID, g, gid, "بدأت المباراة — دور الأبيض (أنت)")
 
+	case strings.HasPrefix(data, "online:"):
+		b.handleOnlineCallback(cq, chatID, msgID, data, editCurrent)
+
 	case strings.HasPrefix(data, "chess:from:"):
 		parts := strings.Split(data, ":")
-		if len(parts) != 4 {
+		if len(parts) < 4 {
 			return
 		}
-		gid := parts[2]
-		sq, _ := strconv.Atoi(parts[3])
-		b.mu.RLock()
-		g := b.chessSess[gid]
-		b.mu.RUnlock()
+		var gid string
+		var sq int
+		if parts[2] == "room" && len(parts) == 5 {
+			gid = "room:" + parts[3]
+			sq, _ = strconv.Atoi(parts[4])
+		} else {
+			gid = parts[2]
+			sq, _ = strconv.Atoi(parts[3])
+		}
+		g := b.lookupChessGame(gid)
 		if g == nil || g.Status != "" {
 			return
 		}
 		if g.Mode == "ai" && g.Turn == -1 {
 			return
 		}
+		if strings.HasPrefix(gid, "room:") {
+			if room := globalPlayers.GetRoom(strings.TrimPrefix(gid, "room:")); room != nil {
+				if (g.Turn == 1 && cq.From.ID != room.HostID) || (g.Turn == -1 && cq.From.ID != room.GuestID) {
+					return
+				}
+			}
+		}
 		_ = b.Client.EditMessageReplyMarkup(chatID, msgID, chessDestKeyboard(g, gid, sq))
 
 	case strings.HasPrefix(data, "chess:back:"):
 		gid := strings.TrimPrefix(data, "chess:back:")
-		b.mu.RLock()
-		g := b.chessSess[gid]
-		b.mu.RUnlock()
+		g := b.lookupChessGame(gid)
 		if g == nil || g.Status != "" {
 			return
 		}
@@ -680,8 +776,8 @@ func (b *Bot) handleCallback(cq *CallbackQuery) {
 
 	case strings.HasPrefix(data, "chess:resign:"):
 		gid := strings.TrimPrefix(data, "chess:resign:")
+		g := b.lookupChessGame(gid)
 		b.mu.Lock()
-		g := b.chessSess[gid]
 		if g != nil && g.Status == "" {
 			if g.Turn == 1 {
 				g.Status = "black_win"
@@ -691,33 +787,49 @@ func (b *Bot) handleCallback(cq *CallbackQuery) {
 		}
 		b.mu.Unlock()
 		if g != nil {
-			_ = b.Client.SendMessage(chatID, msgID, "تم الاستسلام وإنهاء مباراة الشطرنج.", chessModeKeyboard())
+			b.sendChessBoard(chatID, msgID, g, gid, "تم الاستسلام وإنهاء المباراة.")
 		}
 
 	case strings.HasPrefix(data, "chess:to:"):
 		parts := strings.Split(data, ":")
-		if len(parts) != 5 {
+		if len(parts) < 5 {
 			return
 		}
-		gid := parts[2]
-		fromSq, _ := strconv.Atoi(parts[3])
-		toSq, _ := strconv.Atoi(parts[4])
+		var gid string
+		var fromSq, toSq int
+		if parts[2] == "room" && len(parts) == 6 {
+			gid = "room:" + parts[3]
+			fromSq, _ = strconv.Atoi(parts[4])
+			toSq, _ = strconv.Atoi(parts[5])
+		} else {
+			gid = parts[2]
+			fromSq, _ = strconv.Atoi(parts[3])
+			toSq, _ = strconv.Atoi(parts[4])
+		}
 
+		g := b.lookupChessGame(gid)
 		b.mu.Lock()
-		g := b.chessSess[gid]
 		if g == nil || g.Status != "" {
 			b.mu.Unlock()
 			return
+		}
+		if strings.HasPrefix(gid, "room:") {
+			if room := globalPlayers.GetRoom(strings.TrimPrefix(gid, "room:")); room != nil {
+				if room.GuestID == 0 || (g.Turn == 1 && cq.From.ID != room.HostID) || (g.Turn == -1 && cq.From.ID != room.GuestID) {
+					b.mu.Unlock()
+					return
+				}
+			}
 		}
 		if !g.MakeMove(games.ChessMove{From: fromSq, To: toSq}) {
 			b.mu.Unlock()
 			return
 		}
-		note := fmt.Sprintf("نقلتك: %s -> %s", games.SquareName(fromSq), games.SquareName(toSq))
+		note := fmt.Sprintf("النقلة: %s -> %s", games.SquareName(fromSq), games.SquareName(toSq))
 		if g.Mode == "ai" && g.Status == "" && g.Turn == -1 {
-			if aiMove, ok := g.BestMove(3); ok {
+			if aiMove, ok := g.BestMoveForELO(g.ELO); ok {
 				g.MakeMove(aiMove)
-				note += fmt.Sprintf("\nرد البوت: %s -> %s", games.SquareName(aiMove.From), games.SquareName(aiMove.To))
+				note += fmt.Sprintf("\nرد البوت (ELO %d): %s -> %s", g.ELO, games.SquareName(aiMove.From), games.SquareName(aiMove.To))
 			}
 		}
 		b.mu.Unlock()
@@ -949,6 +1061,70 @@ func (b *Bot) handleMessage(msg *Message) {
 	cmd, arg := normalizeTelegramCommand(rawText)
 	chatID := msg.Chat.ID
 	msgID := msg.MessageID
+	if msg.From != nil {
+		globalPlayers.TouchChat(msg.From.ID, chatID, msg.From.FirstName)
+		if !strings.HasPrefix(rawText, ".") && !strings.HasPrefix(rawText, "/") {
+			b.mu.Lock()
+			pa, hasPA := b.pendingAction[msg.From.ID]
+			if hasPA {
+				delete(b.pendingAction, msg.From.ID)
+			}
+			b.mu.Unlock()
+			if hasPA {
+				switch pa.Kind {
+				case "chess_elo":
+					elo, err := strconv.Atoi(strings.TrimSpace(rawText))
+					if err != nil || elo < 300 || elo > 2500 {
+						_ = b.Client.SendMessage(chatID, msgID, "أرسل رقماً صحيحاً بين 400 و 2400 (مثال: 1200).", nil)
+						return
+					}
+					gid := strconv.FormatInt(time.Now().UnixNano(), 36)
+					g := games.NewChessGame("ai", msg.From.ID)
+					g.ELO = elo
+					b.mu.Lock()
+					b.chessSess[gid] = g
+					b.mu.Unlock()
+					b.sendChessBoard(chatID, msgID, g, gid, fmt.Sprintf("المستوى: %s (ELO %d) — دور الأبيض (أنت)", games.DifficultyLabelForELO(elo), elo))
+					return
+				case "set_username":
+					prof, err := globalPlayers.SetUsername(msg.From.ID, chatID, rawText)
+					if err != nil {
+						_ = b.Client.SendMessage(chatID, msgID, escHTML(err.Error()), nil)
+						return
+					}
+					var mk *InlineKeyboardMarkup
+					if pa.Extra != "" {
+						mk = onlineRoomMenuKeyboard(pa.Extra)
+					}
+					_ = b.Client.SendMessage(chatID, msgID, fmt.Sprintf("تم حفظ اسمك في البوت: <b>%s</b>", escHTML(prof.Username)), mk)
+					return
+				case "join_room":
+					b.joinOnlineRoom(chatID, msgID, msg.From.ID, msg.From.FirstName, rawText)
+					return
+				case "invite_user":
+					target, ok := globalPlayers.FindByUsername(rawText)
+					if !ok || target.ChatID == 0 {
+						_ = b.Client.SendMessage(chatID, msgID, "لم يتم العثور على لاعب مسجل بهذا اليوزرنيم. تأكد أنه حفظ اسمه في البوت أولاً.", nil)
+						return
+					}
+					me, _ := globalPlayers.Get(msg.From.ID)
+					hostName := me.Username
+					if hostName == "" {
+						hostName = msg.From.FirstName
+					}
+					room := globalPlayers.CreateRoom(pa.Extra, msg.From.ID, chatID, hostName)
+					invMK := &InlineKeyboardMarkup{
+						InlineKeyboard: [][]InlineKeyboardButton{
+							{{Text: "قبول التحدي", CallbackData: "online:accept:" + room.Code}},
+						},
+					}
+					_ = b.Client.SendMessage(target.ChatID, 0, fmt.Sprintf("<b>[ دعوة تحدي أونلاين ]</b>\n━━━━━━━━━━━━━━━━━━━━━━\nاللاعب <b>%s</b> يتحداك في <b>%s</b>!\nاضغط الزر بالأسفل لبدء اللعب فوراً:", escHTML(hostName), strings.ToUpper(pa.Extra)), invMK)
+					_ = b.Client.SendMessage(chatID, msgID, fmt.Sprintf("تم إرسال التحدي إلى <b>%s</b> (كود الغرفة: <code>%s</code>).", escHTML(target.Username), room.Code), nil)
+					return
+				}
+			}
+		}
+	}
 
 	// Hidden Group Admin commands (functional in groups, hidden from all menus)
 	if msg.Chat.Type != "private" {
@@ -1332,7 +1508,32 @@ func (b *Bot) handleMessage(msg *Message) {
 		_ = b.Client.SendMessage(chatID, msgID, "<b>[ الشطرنج الاحترافي ]</b>\n━━━━━━━━━━━━━━━━━━━━━━\nاختر نمط اللعب للبدء:", chessModeKeyboard())
 
 	case "/xo", ".اكس او":
-		_ = b.Client.SendMessage(chatID, msgID, "<b>[ لعبة X - O ]</b>\n━━━━━━━━━━━━━━━━━━━━━━\nاختر نمط اللعب للبدء:", xoModeKeyboard())
+		_ = b.Client.SendMessage(chatID, msgID, "<b>[ لعبة X - O ]</b>\n━━━━━━━━━━━━━━━━━━━━━━\nاختر الصعوبة أو اللعب أونلاين:", xoModeKeyboard())
+
+	case "/setname", ".اسمي":
+		if msg.From == nil {
+			return
+		}
+		if strings.TrimSpace(arg) == "" {
+			b.mu.Lock()
+			b.pendingAction[msg.From.ID] = tgPendingAction{Kind: "set_username"}
+			b.mu.Unlock()
+			_ = b.Client.SendMessage(chatID, msgID, "أرسل اسم المستخدم (يوزرنيم) بالإنجليزية (3-20 حرفاً) ليُحفظ في البوت:", nil)
+			return
+		}
+		prof, err := globalPlayers.SetUsername(msg.From.ID, chatID, arg)
+		if err != nil {
+			_ = b.Client.SendMessage(chatID, msgID, escHTML(err.Error()), nil)
+			return
+		}
+		_ = b.Client.SendMessage(chatID, msgID, fmt.Sprintf("تم حفظ اسمك في البوت: <b>%s</b>", escHTML(prof.Username)), nil)
+
+	case "/join", ".انضمام":
+		if msg.From == nil || strings.TrimSpace(arg) == "" {
+			_ = b.Client.SendMessage(chatID, msgID, "أرسل كود الغرفة بعد الأمر، مثال: <code>/join K7M2</code>", nil)
+			return
+		}
+		b.joinOnlineRoom(chatID, msgID, msg.From.ID, msg.From.FirstName, arg)
 
 	case "/akinator", ".اكيناتور", ".أكيناتور", ".مارد", ".المارد":
 		state, err := commands.StartAkinatorClean()
@@ -1626,6 +1827,18 @@ func buildMangaChapterKeyboard(sid string, chapters []commands.MangaChapterCandi
 	return &InlineKeyboardMarkup{InlineKeyboard: rows}
 }
 
+func (b *Bot) lookupChessGame(gid string) *games.ChessGame {
+	if strings.HasPrefix(gid, "room:") {
+		if room := globalPlayers.GetRoom(strings.TrimPrefix(gid, "room:")); room != nil {
+			return room.Chess
+		}
+		return nil
+	}
+	b.mu.RLock()
+	defer b.mu.RUnlock()
+	return b.chessSess[gid]
+}
+
 func (b *Bot) sendChessBoard(chatID, replyToID int64, g *games.ChessGame, gid, note string) {
 	pngBytes, err := g.RenderBoardPNG()
 	if err != nil {
@@ -1657,11 +1870,146 @@ func (b *Bot) sendChessBoard(chatID, replyToID int64, g *games.ChessGame, gid, n
 	default:
 		mk = chessPieceKeyboard(g, gid)
 	}
+
+	if strings.HasPrefix(gid, "room:") {
+		if room := globalPlayers.GetRoom(strings.TrimPrefix(gid, "room:")); room != nil {
+			header := fmt.Sprintf("<b>[ شطرنج أونلاين | الأبيض: %s ضد الأسود: %s ]</b>\n━━━━━━━━━━━━━━━━━━━━━━\n%s",
+				escHTML(room.HostName), escHTML(room.GuestName), statusLine)
+			if note != "" {
+				header += "\n" + escHTML(note)
+			}
+			if room.HostChatID != 0 {
+				if room.HostMsgID > 0 {
+					_ = b.Client.EditMessageMediaBytes(room.HostChatID, room.HostMsgID, "chess.png", pngBytes, header, mk)
+				} else if newID, err := b.Client.SendPhotoBytesWithMarkupID(room.HostChatID, 0, "chess.png", pngBytes, header, mk); err == nil {
+					room.HostMsgID = newID
+				}
+			}
+			if room.GuestChatID != 0 {
+				if room.GuestMsgID > 0 {
+					_ = b.Client.EditMessageMediaBytes(room.GuestChatID, room.GuestMsgID, "chess.png", pngBytes, header, mk)
+				} else if newID, err := b.Client.SendPhotoBytesWithMarkupID(room.GuestChatID, 0, "chess.png", pngBytes, header, mk); err == nil {
+					room.GuestMsgID = newID
+				}
+			}
+			return
+		}
+	}
+
 	caption := fmt.Sprintf("<b>[ الشطرنج ]</b>\n━━━━━━━━━━━━━━━━━━━━━━\n%s", statusLine)
 	if note != "" {
 		caption += "\n" + escHTML(note)
 	}
-	_ = b.Client.SendPhotoBytesWithMarkup(chatID, replyToID, "chess.png", pngBytes, caption, mk)
+	b.mu.RLock()
+	existingID := b.chessMsgIDs[gid]
+	b.mu.RUnlock()
+	if existingID > 0 {
+		if err := b.Client.EditMessageMediaBytes(chatID, existingID, "chess.png", pngBytes, caption, mk); err == nil {
+			return
+		}
+	}
+	if newID, err := b.Client.SendPhotoBytesWithMarkupID(chatID, replyToID, "chess.png", pngBytes, caption, mk); err == nil && newID > 0 {
+		b.mu.Lock()
+		b.chessMsgIDs[gid] = newID
+		b.mu.Unlock()
+	}
+}
+
+func (b *Bot) handleOnlineCallback(cq *CallbackQuery, chatID, msgID int64, data string, editCurrent func(string, *InlineKeyboardMarkup)) {
+	userID := cq.From.ID
+	globalPlayers.TouchChat(userID, chatID, cq.From.FirstName)
+
+	switch {
+	case data == "online:setname":
+		b.mu.Lock()
+		b.pendingAction[userID] = tgPendingAction{Kind: "set_username"}
+		b.mu.Unlock()
+		cur := "غير محدد"
+		if p, ok := globalPlayers.Get(userID); ok && p.Username != "" {
+			cur = p.Username
+		}
+		editCurrent(fmt.Sprintf("<b>[ اسم اللاعب المحفوظ ]</b>\n━━━━━━━━━━━━━━━━━━━━━━\nاسمك الحالي: <b>%s</b>\n\nأرسل الآن اسم المستخدم الجديد بالإنجليزية (3-20 حرفاً):", escHTML(cur)), backToMenuKeyboard())
+
+	case strings.HasPrefix(data, "online:menu:"):
+		gameType := strings.TrimPrefix(data, "online:menu:")
+		p, ok := globalPlayers.Get(userID)
+		if !ok || p.Username == "" {
+			b.mu.Lock()
+			b.pendingAction[userID] = tgPendingAction{Kind: "set_username", Extra: gameType}
+			b.mu.Unlock()
+			editCurrent("<b>[ اللعب أونلاين ]</b>\n━━━━━━━━━━━━━━━━━━━━━━\nقبل اللعب أونلاين، اختر لنفسك اسم مستخدم (يوزرنيم) ليُحفظ في البوت:\nأرسل الاسم الآن بالإنجليزية (3-20 حرفاً):", backToMenuKeyboard())
+			return
+		}
+		editCurrent(fmt.Sprintf("<b>[ اللعب أونلاين — %s ]</b>\n━━━━━━━━━━━━━━━━━━━━━━\nاسمك المحفوظ: <b>%s</b>\nاختر طريقة اللعب مع صديقك:", strings.ToUpper(gameType), escHTML(p.Username)), onlineRoomMenuKeyboard(gameType))
+
+	case strings.HasPrefix(data, "online:create:"):
+		gameType := strings.TrimPrefix(data, "online:create:")
+		p, _ := globalPlayers.Get(userID)
+		name := p.Username
+		if name == "" {
+			name = cq.From.FirstName
+		}
+		room := globalPlayers.CreateRoom(gameType, userID, chatID, name)
+		editCurrent(fmt.Sprintf("<b>[ غرفة أونلاين جاهزة ]</b>\n━━━━━━━━━━━━━━━━━━━━━━\nكود الغرفة: <code>%s</code>\n\nأرسل هذا الكود لصديقك ليكتب:\n<code>/join %s</code>\nأو اضغط دعوة صديق باليوزرنيم.", room.Code, room.Code), onlineRoomMenuKeyboard(gameType))
+
+	case strings.HasPrefix(data, "online:join:"):
+		gameType := strings.TrimPrefix(data, "online:join:")
+		b.mu.Lock()
+		b.pendingAction[userID] = tgPendingAction{Kind: "join_room", Extra: gameType}
+		b.mu.Unlock()
+		editCurrent("<b>[ انضمام لغرفة أونلاين ]</b>\n━━━━━━━━━━━━━━━━━━━━━━\nأرسل كود الغرفة المكون من 4 أحرف/أرقام:", backToMenuKeyboard())
+
+	case strings.HasPrefix(data, "online:invite:"):
+		gameType := strings.TrimPrefix(data, "online:invite:")
+		b.mu.Lock()
+		b.pendingAction[userID] = tgPendingAction{Kind: "invite_user", Extra: gameType}
+		b.mu.Unlock()
+		editCurrent("<b>[ دعوة صديق باليوزرنيم ]</b>\n━━━━━━━━━━━━━━━━━━━━━━\nأرسل يوزرنيم صديقك المحفوظ في البوت لدعوته مباشرة:", backToMenuKeyboard())
+
+	case strings.HasPrefix(data, "online:accept:"):
+		code := strings.TrimPrefix(data, "online:accept:")
+		b.joinOnlineRoom(chatID, msgID, userID, cq.From.FirstName, code)
+	}
+}
+
+func (b *Bot) joinOnlineRoom(chatID, msgID, userID int64, firstName, rawCode string) {
+	code := strings.ToUpper(strings.TrimSpace(rawCode))
+	room := globalPlayers.GetRoom(code)
+	if room == nil {
+		_ = b.Client.SendMessage(chatID, msgID, "كود الغرفة غير صحيح أو منتهي.", nil)
+		return
+	}
+	if room.HostID == userID {
+		_ = b.Client.SendMessage(chatID, msgID, "لا يمكنك الانضمام لغرفتك الخاصة، شارك الكود مع صديقك.", nil)
+		return
+	}
+	p, _ := globalPlayers.Get(userID)
+	guestName := p.Username
+	if guestName == "" {
+		guestName = firstName
+	}
+	room.GuestID = userID
+	room.GuestChatID = chatID
+	room.GuestName = guestName
+
+	if room.GameType == "chess" && room.Chess != nil {
+		room.Chess.BlackID = userID
+		gid := "room:" + room.Code
+		b.sendChessBoard(chatID, 0, room.Chess, gid, "بدأت المباراة الأونلاين! الأبيض يبدأ.")
+		return
+	}
+	if room.XO != nil {
+		room.XO.PlayerO = userID
+		gid := "room:" + room.Code
+		header := fmt.Sprintf("<b>[ X - O أونلاين | %s ضد %s ]</b>\n━━━━━━━━━━━━━━━━━━━━━━\nالدور الحالي: <b>X</b>", escHTML(room.HostName), escHTML(room.GuestName))
+		mk := xoBoardKeyboard(room.XO, gid)
+		if id1, err := b.Client.SendMessageWithID(room.HostChatID, 0, header, mk); err == nil {
+			room.HostMsgID = id1
+		}
+		if id2, err := b.Client.SendMessageWithID(room.GuestChatID, 0, header, mk); err == nil {
+			room.GuestMsgID = id2
+		}
+	}
 }
 
 func (b *Bot) sendPinterestCategory(chatID, replyToID int64, query, aspect string, count int) {
