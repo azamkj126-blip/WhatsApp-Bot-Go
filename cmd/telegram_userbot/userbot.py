@@ -20,7 +20,13 @@ INLINE_BOT_USERNAME = os.environ.get("TELEGRAM_BOT_USERNAME", "").strip().lstrip
 bot_sent_ids: Set[int] = set()
 pending_chats: Set[int] = set()
 
-INLINE_MENU_PREFIXES = (".اوامر", ".أوامر", "/start", "/menu", "/help", ".بينتريست", ".بحث", "/pin", ".قران", ".قرآن", "/quran", ".اكيناتور", ".أكيناتور", ".مارد", "/akinator")
+INLINE_MENU_PREFIXES = (
+    ".اوامر", ".أوامر", "/start", "/menu", "/help",
+    ".بينتريست", ".بحث", "/pin",
+    ".قران", ".قرآن", "/quran",
+    ".اكيناتور", ".أكيناتور", ".مارد", "/akinator",
+    ".شطرنج", "/chess", ".اكس", "/xo",
+)
 
 
 def record_sent(msg):

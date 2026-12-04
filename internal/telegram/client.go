@@ -337,6 +337,16 @@ func (c *Client) EditInlineMessageText(inlineMsgID, text string, markup *InlineK
 	return err
 }
 
+func (c *Client) EditMessageReplyMarkup(chatID, msgID int64, markup *InlineKeyboardMarkup) error {
+	payload := map[string]interface{}{
+		"chat_id":      chatID,
+		"message_id":   msgID,
+		"reply_markup": markup,
+	}
+	_, err := c.postJSON("editMessageReplyMarkup", payload)
+	return err
+}
+
 func (c *Client) AnswerCallbackQuery(id, text string) {
 	_, _ = c.postJSON("answerCallbackQuery", map[string]interface{}{
 		"callback_query_id": id,
@@ -470,6 +480,10 @@ func (c *Client) SendVoiceBytes(chatID, replyToID int64, filename string, data [
 }
 
 func (c *Client) SendDocumentBytes(chatID, replyToID int64, filename string, data []byte, caption string) error {
+	return c.SendDocumentBytesWithMarkup(chatID, replyToID, filename, data, caption, nil)
+}
+
+func (c *Client) SendDocumentBytesWithMarkup(chatID, replyToID int64, filename string, data []byte, caption string, markup *InlineKeyboardMarkup) error {
 	fields := map[string]string{
 		"chat_id": strconv.FormatInt(chatID, 10),
 		"caption": caption,
@@ -477,7 +491,29 @@ func (c *Client) SendDocumentBytes(chatID, replyToID int64, filename string, dat
 	if replyToID > 0 {
 		fields["reply_to_message_id"] = strconv.FormatInt(replyToID, 10)
 	}
+	if markup != nil {
+		if b, err := json.Marshal(markup); err == nil {
+			fields["reply_markup"] = string(b)
+		}
+	}
 	return c.postMultipart("sendDocument", fields, "document", filename, data)
+}
+
+func (c *Client) SendPhotoBytesWithMarkup(chatID, replyToID int64, filename string, data []byte, caption string, markup *InlineKeyboardMarkup) error {
+	fields := map[string]string{
+		"chat_id":    strconv.FormatInt(chatID, 10),
+		"parse_mode": "HTML",
+		"caption":    caption,
+	}
+	if replyToID > 0 {
+		fields["reply_to_message_id"] = strconv.FormatInt(replyToID, 10)
+	}
+	if markup != nil {
+		if b, err := json.Marshal(markup); err == nil {
+			fields["reply_markup"] = string(b)
+		}
+	}
+	return c.postMultipart("sendPhoto", fields, "photo", filename, data)
 }
 
 func (c *Client) SendStickerBytes(chatID, replyToID int64, data []byte) error {

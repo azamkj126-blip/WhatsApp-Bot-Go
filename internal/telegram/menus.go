@@ -6,6 +6,7 @@ import (
 	"strconv"
 
 	"whatsapp-bot/internal/commands"
+	"whatsapp-bot/internal/games"
 )
 
 func mainMenuText() string {
@@ -36,7 +37,7 @@ func mainMenuKeyboard() *InlineKeyboardMarkup {
 				{Text: "04 | الروابط و QR", CallbackData: "menu:cat:4"},
 			},
 			{
-				{Text: "05 | الألعاب (أكيناتور)", CallbackData: "menu:cat:5"},
+				{Text: "05 | الألعاب (شطرنج / XO / أكيناتور)", CallbackData: "menu:cat:5"},
 				{Text: "06 | القسم الديني", CallbackData: "menu:cat:6"},
 			},
 			{
@@ -55,9 +56,13 @@ func backToMenuKeyboard(extra ...[]InlineKeyboardButton) *InlineKeyboardMarkup {
 func categoryMenuKeyboard(cat string) *InlineKeyboardMarkup {
 	switch cat {
 	case "5":
-		return backToMenuKeyboard([]InlineKeyboardButton{
-			{Text: "ابدأ لعبة أكيناتور الآن", CallbackData: "aki:start"},
-		})
+		return backToMenuKeyboard(
+			[]InlineKeyboardButton{
+				{Text: "شطرنج", CallbackData: "chess:menu"},
+				{Text: "X - O", CallbackData: "xo:menu"},
+				{Text: "أكيناتور", CallbackData: "aki:start"},
+			},
+		)
 	case "6":
 		return backToMenuKeyboard(
 			[]InlineKeyboardButton{
@@ -115,11 +120,13 @@ func categoryMenuText(cat string) string {
 • <code>.فك اختصار</code> / <code>/unshort</code> [رابط] — كشف الوجهة الحقيقية للرابط المختصر
 ━━━━━━━━━━━━━━━━━━━━━━`
 	case "5":
-		return `<b>[ 05 ] الألعاب — أكيناتور</b>
+		return `<b>[ 05 ] الألعاب التفاعلية</b>
 ━━━━━━━━━━━━━━━━━━━━━━
-• <code>.اكيناتور</code> / <code>/akinator</code> — لعبة تخمين الشخصيات التفاعلية بالأزرار
+• <code>.شطرنج</code> / <code>/chess</code> — شطرنج كامل بلوحة احترافية وذكاء اصطناعي أو ضد صديق
+• <code>.اكس او</code> / <code>/xo</code> — لعبة X-O بالأزرار ضد البوت أو ضد صديق
+• <code>.اكيناتور</code> / <code>/akinator</code> — لعبة تخمين الشخصيات
 
-اضغط الزر بالأسفل للبدء فوراً:
+اختر اللعبة من الأزرار بالأسفل للبدء فوراً:
 ━━━━━━━━━━━━━━━━━━━━━━`
 	case "6":
 		return `<b>[ 06 ] القسم الديني</b>
@@ -273,4 +280,112 @@ func quranSurahsKeyboard(juz int, surahs []commands.QuranSurahItem) *InlineKeybo
 
 func escHTML(s string) string {
 	return html.EscapeString(s)
+}
+
+func xoModeKeyboard() *InlineKeyboardMarkup {
+	return &InlineKeyboardMarkup{
+		InlineKeyboard: [][]InlineKeyboardButton{
+			{
+				{Text: "ضد البوت (AI)", CallbackData: "xo:start:ai"},
+				{Text: "ضد صديق (لاعبين)", CallbackData: "xo:start:pvp"},
+			},
+			{{Text: "رجوع للقائمة", CallbackData: "menu:home"}},
+		},
+	}
+}
+
+func xoBoardKeyboard(g *games.XOGame, gid string) *InlineKeyboardMarkup {
+	var rows [][]InlineKeyboardButton
+	for r := 0; r < 3; r++ {
+		var row []InlineKeyboardButton
+		for c := 0; c < 3; c++ {
+			idx := r*3 + c
+			lbl := "·"
+			if g.Board[idx] != "" {
+				lbl = g.Board[idx]
+				if g.Winner != "" && g.Winner != "draw" && (idx == g.WinLine[0] || idx == g.WinLine[1] || idx == g.WinLine[2]) {
+					lbl = "[" + lbl + "]"
+				}
+			}
+			row = append(row, InlineKeyboardButton{
+				Text:         lbl,
+				CallbackData: fmt.Sprintf("xo:play:%s:%d", gid, idx),
+			})
+		}
+		rows = append(rows, row)
+	}
+	if g.Winner != "" {
+		rows = append(rows, []InlineKeyboardButton{
+			{Text: "لعب مرة أخرى", CallbackData: "xo:start:" + g.Mode},
+			{Text: "تغيير الوضع", CallbackData: "xo:menu"},
+		})
+	}
+	return &InlineKeyboardMarkup{InlineKeyboard: rows}
+}
+
+func chessModeKeyboard() *InlineKeyboardMarkup {
+	return &InlineKeyboardMarkup{
+		InlineKeyboard: [][]InlineKeyboardButton{
+			{
+				{Text: "ضد البوت (AI)", CallbackData: "chess:start:ai"},
+				{Text: "ضد صديق (لاعبين)", CallbackData: "chess:start:pvp"},
+			},
+			{{Text: "رجوع للقائمة", CallbackData: "menu:home"}},
+		},
+	}
+}
+
+func chessPieceKeyboard(g *games.ChessGame, gid string) *InlineKeyboardMarkup {
+	fromSqs := g.LegalFromSquares()
+	var rows [][]InlineKeyboardButton
+	var row []InlineKeyboardButton
+	for _, sq := range fromSqs {
+		pName := games.PieceArabicName(g.Board[sq])
+		lbl := fmt.Sprintf("%s %s", pName, games.SquareName(sq))
+		row = append(row, InlineKeyboardButton{
+			Text:         lbl,
+			CallbackData: fmt.Sprintf("chess:from:%s:%d", gid, sq),
+		})
+		if len(row) == 3 {
+			rows = append(rows, row)
+			row = nil
+		}
+	}
+	if len(row) > 0 {
+		rows = append(rows, row)
+	}
+	rows = append(rows, []InlineKeyboardButton{
+		{Text: "استسلام", CallbackData: "chess:resign:" + gid},
+	})
+	return &InlineKeyboardMarkup{InlineKeyboard: rows}
+}
+
+func chessDestKeyboard(g *games.ChessGame, gid string, fromSq int) *InlineKeyboardMarkup {
+	moves := g.LegalMovesFrom(fromSq)
+	var rows [][]InlineKeyboardButton
+	var row []InlineKeyboardButton
+	for _, m := range moves {
+		lbl := games.SquareName(m.To)
+		if g.Board[m.To] != games.Empty {
+			lbl += " (أكل)"
+		}
+		if m.Promo != 0 {
+			lbl += " (ترقية)"
+		}
+		row = append(row, InlineKeyboardButton{
+			Text:         lbl,
+			CallbackData: fmt.Sprintf("chess:to:%s:%d:%d", gid, m.From, m.To),
+		})
+		if len(row) == 4 {
+			rows = append(rows, row)
+			row = nil
+		}
+	}
+	if len(row) > 0 {
+		rows = append(rows, row)
+	}
+	rows = append(rows, []InlineKeyboardButton{
+		{Text: "رجوع للقطع", CallbackData: "chess:back:" + gid},
+	})
+	return &InlineKeyboardMarkup{InlineKeyboard: rows}
 }

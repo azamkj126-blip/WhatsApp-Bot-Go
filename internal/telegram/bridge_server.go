@@ -13,6 +13,7 @@ import (
 	"sync"
 
 	"whatsapp-bot/internal/commands"
+	"whatsapp-bot/internal/games"
 	"whatsapp-bot/internal/pinterest"
 	"whatsapp-bot/internal/stickers"
 )
@@ -39,15 +40,19 @@ type DispatchResponse struct {
 }
 
 type userbotPending struct {
-	Kind     string // "pin_type", "pin_match_count", "quran_juz", "quran_surah", "manga_pick", "manga_ch", "novel_pick", "aki"
-	Query    string
-	Count    int
-	Juz      int
-	Manga    []commands.MangaCandidate
+	Kind       string // "pin_type", "pin_match_count", "quran_juz", "quran_surah", "manga_pick", "manga_ch", "novel_pick", "aki", "xo", "chess"
+	Query      string
+	Count      int
+	Juz        int
+	Manga      []commands.MangaCandidate
 	MangaTitle string
-	Chapters []commands.MangaChapterCandidate
-	Novels   []commands.NovelCandidate
-	Aki      *commands.AkiCleanState
+	Chapters   []commands.MangaChapterCandidate
+	MangaPage  int
+	MangaLang  string
+	Novels     []commands.NovelCandidate
+	Aki        *commands.AkiCleanState
+	XO         *games.XOGame
+	Chess      *games.ChessGame
 }
 
 var (
@@ -170,36 +175,67 @@ func DispatchUserbotCommand(req DispatchRequest) DispatchResponse {
 		case "manga_pick":
 			if idx, err := strconv.Atoi(clean); err == nil && idx >= 1 && idx <= len(pend.Manga) {
 				chosen := pend.Manga[idx-1]
-				chapters, err := commands.FetchMangaChaptersClean(chosen.ID)
+				chapters, err := commands.FetchMangaChaptersClean(chosen)
 				if err != nil {
 					clearUserbotPending(req.ChatID)
 					return textItem(err.Error())
 				}
 				ubPendingMu.Lock()
-				ubPending[req.ChatID] = userbotPending{Kind: "manga_ch", MangaTitle: chosen.Title, Chapters: chapters}
+				ubPending[req.ChatID] = userbotPending{Kind: "manga_ch", MangaTitle: chosen.Title, Chapters: chapters, MangaPage: 0}
 				ubPendingMu.Unlock()
-				var sb strings.Builder
-				sb.WriteString(fmt.Sprintf("[ %s — أحدث الفصول ]\n----------------------\n", chosen.Title))
-				maxShow := len(chapters)
-				if maxShow > 20 {
-					maxShow = 20
-				}
-				for i := 0; i < maxShow; i++ {
-					c := chapters[i]
-					sb.WriteString(fmt.Sprintf("%d. الفصل %s [%s]\n", i+1, c.Chapter, strings.ToUpper(c.Lang)))
-				}
-				sb.WriteString("\nأرسل رقم الفصل للتحميل بصيغة PDF:")
-				return promptItem(sb.String())
+				return promptItem(formatUserbotMangaChaptersPage(chosen.Title, chapters, "", 0))
 			}
 		case "manga_ch":
+			low := strings.ToLower(clean)
+			switch low {
+			case "التالي", "بعد", "next":
+				ubPendingMu.Lock()
+				pend.MangaPage++
+				ubPending[req.ChatID] = pend
+				ubPendingMu.Unlock()
+				return promptItem(formatUserbotMangaChaptersPage(pend.MangaTitle, pend.Chapters, pend.MangaLang, pend.MangaPage))
+			case "السابق", "قبل", "prev":
+				ubPendingMu.Lock()
+				if pend.MangaPage > 0 {
+					pend.MangaPage--
+				}
+				ubPending[req.ChatID] = pend
+				ubPendingMu.Unlock()
+				return promptItem(formatUserbotMangaChaptersPage(pend.MangaTitle, pend.Chapters, pend.MangaLang, pend.MangaPage))
+			case "عربي", "ar":
+				ubPendingMu.Lock()
+				pend.MangaLang = "ar"
+				pend.MangaPage = 0
+				ubPending[req.ChatID] = pend
+				ubPendingMu.Unlock()
+				return promptItem(formatUserbotMangaChaptersPage(pend.MangaTitle, pend.Chapters, "ar", 0))
+			case "انجليزي", "إنجليزي", "en":
+				ubPendingMu.Lock()
+				pend.MangaLang = "en"
+				pend.MangaPage = 0
+				ubPending[req.ChatID] = pend
+				ubPendingMu.Unlock()
+				return promptItem(formatUserbotMangaChaptersPage(pend.MangaTitle, pend.Chapters, "en", 0))
+			case "الكل", "all":
+				ubPendingMu.Lock()
+				pend.MangaLang = ""
+				pend.MangaPage = 0
+				ubPending[req.ChatID] = pend
+				ubPendingMu.Unlock()
+				return promptItem(formatUserbotMangaChaptersPage(pend.MangaTitle, pend.Chapters, "", 0))
+			}
 			if idx, err := strconv.Atoi(clean); err == nil && idx >= 1 && idx <= len(pend.Chapters) {
-				clearUserbotPending(req.ChatID)
 				ch := pend.Chapters[idx-1]
 				pdfBytes, fname, err := commands.BuildMangaChapterPDFBytes(pend.MangaTitle, ch)
 				if err != nil {
-					return textItem(err.Error())
+					return promptItem(err.Error())
 				}
-				return fileItem("document", fname, pdfBytes, fmt.Sprintf("%s — Ch %s", pend.MangaTitle, ch.Chapter))
+				return DispatchResponse{Handled: true, ExpectReply: true, Items: []DispatchMediaItem{{
+					Kind:     "document",
+					FileB64:  base64.StdEncoding.EncodeToString(pdfBytes),
+					Filename: fname,
+					Text:     fmt.Sprintf("%s — Ch %s (أرسل رقم فصل آخر أو التالي/السابق)", pend.MangaTitle, ch.Chapter),
+				}}}
 			}
 		case "novel_pick":
 			if idx, err := strconv.Atoi(clean); err == nil && idx >= 1 && idx <= len(pend.Novels) {
@@ -254,6 +290,69 @@ func DispatchUserbotCommand(req DispatchRequest) DispatchResponse {
 				}
 				return promptItem(formatUserbotAkiQuestion(pend.Aki))
 			}
+		case "xo":
+			if clean == "انسحاب" || clean == "خروج" || clean == "الغاء" || clean == "إلغاء" {
+				clearUserbotPending(req.ChatID)
+				return textItem("تم إنهاء لعبة X - O.")
+			}
+			if pos, err := strconv.Atoi(clean); err == nil && pos >= 1 && pos <= 9 && pend.XO != nil {
+				if !pend.XO.Play(pos - 1) {
+					return promptItem("هذه الخانة مشغولة، اختر رقماً متاحاً من 1 إلى 9:")
+				}
+				if pend.XO.Winner == "" && pend.XO.Mode == "ai" && pend.XO.Turn == "O" {
+					if aiPos := pend.XO.BestAIMove(); aiPos >= 0 {
+						pend.XO.Play(aiPos)
+					}
+				}
+				if pend.XO.Winner != "" {
+					clearUserbotPending(req.ChatID)
+					return textItem(formatUserbotXOBoard(pend.XO))
+				}
+				ubPendingMu.Lock()
+				ubPending[req.ChatID] = pend
+				ubPendingMu.Unlock()
+				return promptItem(formatUserbotXOBoard(pend.XO))
+			}
+		case "chess":
+			if clean == "انسحاب" || clean == "خروج" || clean == "الغاء" || clean == "إلغاء" {
+				clearUserbotPending(req.ChatID)
+				return textItem("تم إنهاء مباراة الشطرنج.")
+			}
+			if pend.Chess != nil {
+				uci := strings.ReplaceAll(strings.ToLower(clean), " ", "")
+				if !pend.Chess.PlayUCI(uci) {
+					return promptItem("نقلة غير قانونية. أرسل النقلة بصيغة UCI مثل: e2e4 (أو .انسحاب للإنهاء)")
+				}
+				if pend.Chess.Status == "playing" {
+					if m, ok := pend.Chess.BestMove(3); ok {
+						pend.Chess.MakeMove(m)
+					}
+				}
+				expect := pend.Chess.Status == "playing"
+				if !expect {
+					clearUserbotPending(req.ChatID)
+				} else {
+					ubPendingMu.Lock()
+					ubPending[req.ChatID] = pend
+					ubPendingMu.Unlock()
+				}
+				caption := "[ شطرنج — ضد الذكاء الاصطناعي ]\n----------------------\n"
+				if !expect {
+					caption += "انتهت المباراة (" + pend.Chess.Status + ")"
+				} else if pend.Chess.InCheck(pend.Chess.Turn) {
+					caption += "كش ملك! دورك (الأبيض) — أرسل نقلتك مثل: e2e4"
+				} else {
+					caption += "دورك (الأبيض) — أرسل نقلتك مثل: e2e4"
+				}
+				if pngBytes, err := pend.Chess.RenderBoardPNG(); err == nil && len(pngBytes) > 0 {
+					return DispatchResponse{Handled: true, ExpectReply: expect, Items: []DispatchMediaItem{
+						{Kind: "photo", FileB64: base64.StdEncoding.EncodeToString(pngBytes), Filename: "chess.png", Text: caption},
+					}}
+				}
+				return DispatchResponse{Handled: true, ExpectReply: expect, Items: []DispatchMediaItem{
+					{Kind: "text", Text: caption},
+				}}
+			}
 		}
 	}
 
@@ -287,6 +386,8 @@ func DispatchUserbotCommand(req DispatchRequest) DispatchResponse {
   • .فحص [رابط] / .اختصار [رابط] / .فك اختصار [رابط]
 
 [ 05 ] الألعاب
+  • .شطرنج — لعبة الشطرنج بلوحة احترافية وذكاء اصطناعي
+  • .اكس او — لعبة X-O التفاعلية
   • .اكيناتور — لعبة تخمين الشخصيات
 
 [ 06 ] القسم الديني
@@ -541,7 +642,27 @@ func DispatchUserbotCommand(req DispatchRequest) DispatchResponse {
 
 	case ".ايقاف_اكيناتور", ".انسحاب":
 		clearUserbotPending(req.ChatID)
-		return textItem("تم إنهاء لعبة أكيناتور.")
+		return textItem("تم إنهاء اللعبة الحالية.")
+
+	case ".اكس", ".اكس او", ".xo", "/xo":
+		g := games.NewXOGame("ai", 0)
+		ubPendingMu.Lock()
+		ubPending[req.ChatID] = userbotPending{Kind: "xo", XO: g}
+		ubPendingMu.Unlock()
+		return promptItem(formatUserbotXOBoard(g))
+
+	case ".شطرنج", "/chess":
+		g := games.NewChessGame("ai", 0)
+		ubPendingMu.Lock()
+		ubPending[req.ChatID] = userbotPending{Kind: "chess", Chess: g}
+		ubPendingMu.Unlock()
+		caption := "[ شطرنج — ضد الذكاء الاصطناعي ]\n----------------------\nدورك (الأبيض) — أرسل نقلتك بصيغة UCI مثل: e2e4\n(أو .انسحاب للإنهاء)"
+		if pngBytes, err := g.RenderBoardPNG(); err == nil && len(pngBytes) > 0 {
+			return DispatchResponse{Handled: true, ExpectReply: true, Items: []DispatchMediaItem{
+				{Kind: "photo", FileB64: base64.StdEncoding.EncodeToString(pngBytes), Filename: "chess.png", Text: caption},
+			}}
+		}
+		return promptItem(caption)
 
 	// Section 06: Religious (NO Seerah)
 	case ".قران", ".قرآن", "/quran":
@@ -671,6 +792,81 @@ func DispatchUserbotCommand(req DispatchRequest) DispatchResponse {
 
 func formatUserbotAkiQuestion(s *commands.AkiCleanState) string {
 	return fmt.Sprintf("[ أكيناتور — السؤال %d ]\n----------------------\n%s\n\n1. نعم\n2. لا\n3. لا أعلم\n4. من المحتمل\n5. الظاهر لا\n(أو .انسحاب للإنهاء)", s.Step, s.Question)
+}
+
+func formatUserbotXOBoard(g *games.XOGame) string {
+	cell := func(i int) string {
+		if g.Board[i] == "" {
+			return strconv.Itoa(i + 1)
+		}
+		return g.Board[i]
+	}
+	var sb strings.Builder
+	sb.WriteString("[ X - O — لعبة إكس أو ]\n----------------------\n")
+	sb.WriteString(fmt.Sprintf(" %s | %s | %s \n---+---+---\n %s | %s | %s \n---+---+---\n %s | %s | %s \n",
+		cell(0), cell(1), cell(2),
+		cell(3), cell(4), cell(5),
+		cell(6), cell(7), cell(8),
+	))
+	sb.WriteString("----------------------\n")
+	switch g.Winner {
+	case "X":
+		sb.WriteString("انتهت المباراة: فزت (X)!")
+	case "O":
+		sb.WriteString("انتهت المباراة: فاز الذكاء الاصطناعي (O)!")
+	case "draw":
+		sb.WriteString("انتهت المباراة: تعادل!")
+	default:
+		sb.WriteString("دورك (" + g.Turn + ") — أرسل رقم الخانة من 1 إلى 9 (أو .انسحاب للإنهاء)")
+	}
+	return sb.String()
+}
+
+func formatUserbotMangaChaptersPage(title string, chapters []commands.MangaChapterCandidate, lang string, page int) string {
+	const pageSize = 25
+	var filtered []commands.MangaChapterCandidate
+	for _, ch := range chapters {
+		if lang != "" && lang != "all" && !strings.EqualFold(ch.Lang, lang) {
+			continue
+		}
+		filtered = append(filtered, ch)
+	}
+	total := len(filtered)
+	if total == 0 {
+		return "[ قائمة الفصول ]\n----------------------\nلا توجد فصول مطابقة للفلتر الحالي."
+	}
+	totalPages := (total + pageSize - 1) / pageSize
+	if page < 0 {
+		page = 0
+	}
+	if page >= totalPages {
+		page = totalPages - 1
+	}
+	start := page * pageSize
+	end := start + pageSize
+	if end > total {
+		end = total
+	}
+	var sb strings.Builder
+	sb.WriteString(fmt.Sprintf("[ %s ] — صفحة %d/%d (%d فصل)\n----------------------\n", title, page+1, totalPages, total))
+	for i := start; i < end; i++ {
+		ch := filtered[i]
+		num := ch.Chapter
+		if num == "" {
+			num = strconv.Itoa(i + 1)
+		}
+		langTag := strings.ToUpper(ch.Lang)
+		if langTag == "" {
+			langTag = "EN"
+		}
+		line := fmt.Sprintf("%d. فصل %s [%s]", i+1, num, langTag)
+		if ch.Title != "" {
+			line += " — " + ch.Title
+		}
+		sb.WriteString(line + "\n")
+	}
+	sb.WriteString("----------------------\nأرسل رقم الفصل للتحميل (أو: التالي / السابق / عربي / انجليزي / الكل)")
+	return sb.String()
 }
 
 func fetchUserbotPinterestCategory(query, aspect string, count int) DispatchResponse {

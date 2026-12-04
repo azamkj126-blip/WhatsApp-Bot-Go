@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"whatsapp-bot/internal/commands"
+	"whatsapp-bot/internal/games"
 	"whatsapp-bot/internal/pinterest"
 	"whatsapp-bot/internal/stickers"
 )
@@ -31,9 +32,12 @@ type tgStickerPackSession struct {
 }
 
 type tgMangaSession struct {
-	Title    string
-	Results  []commands.MangaCandidate
-	Chapters []commands.MangaChapterCandidate
+	Title      string
+	Source     string
+	CoverURL   string
+	LangFilter string // "", "ar", "en"
+	Results    []commands.MangaCandidate
+	Chapters   []commands.MangaChapterCandidate
 }
 
 type tgNovelSession struct {
@@ -57,6 +61,8 @@ type Bot struct {
 	mu           sync.RWMutex
 	pinSessions  map[string]pinSession
 	akiSessions  map[string]*commands.AkiCleanState
+	xoSessions   map[string]*games.XOGame
+	chessSess    map[string]*games.ChessGame
 	mangaSess    map[string]*tgMangaSession
 	novelSess    map[string]*tgNovelSession
 	mailSess     map[string]tgTempMailSession
@@ -71,6 +77,8 @@ func NewBot(token string) *Bot {
 		Client:      NewClient(token),
 		pinSessions: make(map[string]pinSession),
 		akiSessions: make(map[string]*commands.AkiCleanState),
+		xoSessions:  make(map[string]*games.XOGame),
+		chessSess:   make(map[string]*games.ChessGame),
 		mangaSess:   make(map[string]*tgMangaSession),
 		novelSess:   make(map[string]*tgNovelSession),
 		mailSess:    make(map[string]tgTempMailSession),
@@ -132,6 +140,8 @@ func (b *Bot) RegisterCommands() {
 		{Command: "check", Description: "فحص أمان الرابط والتحويلات"},
 		{Command: "short", Description: "اختصار رابط طويل"},
 		{Command: "unshort", Description: "كشف الوجهة الحقيقية للرابط"},
+		{Command: "chess", Description: "لعبة شطرنج احترافية"},
+		{Command: "xo", Description: "لعبة X-O التفاعلية"},
 		{Command: "akinator", Description: "لعبة أكيناتور التفاعلية"},
 		{Command: "quran", Description: "تصفح القرآن الكريم (30 جزء PDF)"},
 		{Command: "tafsir", Description: "التفسير الميسر"},
@@ -241,7 +251,7 @@ func normalizeTelegramCommand(rawText string) (cmd string, arg string) {
 		".بيكسل ارت", ".بيكسل آرت", ".مواعيد صلاة", ".مواعيد الصلاة",
 		".اسماء الله", ".أسماء الله", ".قائمة الخطوط", ".قائمة الاحاديث",
 		".عمل حزمة", ".صنع حزمة", ".انهاء الحزمة", ".الغاء الحزمة",
-		".ملصق دائري", ".ملصق شفاف", ".فك ميوت", ".منشن الكل",
+		".ملصق دائري", ".ملصق شفاف", ".فك ميوت", ".منشن الكل", ".اكس او",
 	}
 	low := strings.ToLower(trimmed)
 	for _, tw := range twoWord {
@@ -349,6 +359,36 @@ func (b *Bot) handleInlineQuery(iq *InlineQuery) {
 				"disable_web_page_preview": true,
 			},
 			"reply_markup": akiQuestionKeyboard(false),
+		}}
+		_ = b.Client.AnswerInlineQuery(iq.ID, res)
+		return
+
+	case ".اكس او", "/xo":
+		res := []map[string]interface{}{{
+			"type":  "article",
+			"id":    fmt.Sprintf("xo_%d", time.Now().UnixNano()),
+			"title": "[ لعبة X - O التفاعلية ]",
+			"input_message_content": map[string]interface{}{
+				"message_text":             "<b>[ لعبة X - O ]</b>\n━━━━━━━━━━━━━━━━━━━━━━\nاختر نمط اللعب:",
+				"parse_mode":               "HTML",
+				"disable_web_page_preview": true,
+			},
+			"reply_markup": xoModeKeyboard(),
+		}}
+		_ = b.Client.AnswerInlineQuery(iq.ID, res)
+		return
+
+	case ".شطرنج", "/chess":
+		res := []map[string]interface{}{{
+			"type":  "article",
+			"id":    fmt.Sprintf("chess_%d", time.Now().UnixNano()),
+			"title": "[ لعبة الشطرنج الاحترافية ]",
+			"input_message_content": map[string]interface{}{
+				"message_text":             "<b>[ الشطرنج ]</b>\n━━━━━━━━━━━━━━━━━━━━━━\nاختر نمط اللعب:",
+				"parse_mode":               "HTML",
+				"disable_web_page_preview": true,
+			},
+			"reply_markup": chessModeKeyboard(),
 		}}
 		_ = b.Client.AnswerInlineQuery(iq.ID, res)
 		return
@@ -529,6 +569,160 @@ func (b *Bot) handleCallback(cq *CallbackQuery) {
 		b.mu.Unlock()
 		editCurrent("تم إنهاء لعبة أكيناتور.", categoryMenuKeyboard("5"))
 
+	case data == "xo:menu":
+		editCurrent("<b>[ لعبة X - O ]</b>\n━━━━━━━━━━━━━━━━━━━━━━\nاختر نمط اللعب:", xoModeKeyboard())
+
+	case strings.HasPrefix(data, "xo:start:"):
+		mode := strings.TrimPrefix(data, "xo:start:")
+		if mode != "pvp" {
+			mode = "ai"
+		}
+		gid := strconv.FormatInt(time.Now().UnixNano(), 36)
+		g := games.NewXOGame(mode, cq.From.ID)
+		b.mu.Lock()
+		b.xoSessions[gid] = g
+		b.mu.Unlock()
+		modeName := "ضد البوت"
+		if mode == "pvp" {
+			modeName = "ضد صديق (لاعبين)"
+		}
+		editCurrent(fmt.Sprintf("<b>[ لعبة X - O — %s ]</b>\n━━━━━━━━━━━━━━━━━━━━━━\nالدور الحالي: <b>X</b>", modeName), xoBoardKeyboard(g, gid))
+
+	case strings.HasPrefix(data, "xo:play:"):
+		parts := strings.Split(data, ":")
+		if len(parts) != 4 {
+			return
+		}
+		gid := parts[2]
+		pos, _ := strconv.Atoi(parts[3])
+		b.mu.Lock()
+		g := b.xoSessions[gid]
+		if g == nil || g.Winner != "" {
+			b.mu.Unlock()
+			return
+		}
+		if g.Mode == "pvp" && g.Turn == "O" && g.PlayerO == 0 && cq.From.ID != g.PlayerX {
+			g.PlayerO = cq.From.ID
+		}
+		if g.Mode == "ai" && cq.From.ID != g.PlayerX {
+			b.mu.Unlock()
+			return
+		}
+		if !g.Play(pos) {
+			b.mu.Unlock()
+			return
+		}
+		if g.Mode == "ai" && g.Winner == "" {
+			if aiPos := g.BestAIMove(); aiPos >= 0 {
+				g.Play(aiPos)
+			}
+		}
+		b.mu.Unlock()
+
+		status := fmt.Sprintf("الدور الحالي: <b>%s</b>", g.Turn)
+		switch g.Winner {
+		case "X":
+			status = "النتيجة: <b>فاز اللاعب X</b>"
+		case "O":
+			if g.Mode == "ai" {
+				status = "النتيجة: <b>فاز البوت (O)</b>"
+			} else {
+				status = "النتيجة: <b>فاز اللاعب O</b>"
+			}
+		case "draw":
+			status = "النتيجة: <b>تعادل</b>"
+		}
+		editCurrent("<b>[ لعبة X - O ]</b>\n━━━━━━━━━━━━━━━━━━━━━━\n"+status, xoBoardKeyboard(g, gid))
+
+	case data == "chess:menu":
+		editCurrent("<b>[ الشطرنج الاحترافي ]</b>\n━━━━━━━━━━━━━━━━━━━━━━\nاختر نمط اللعب:", chessModeKeyboard())
+
+	case strings.HasPrefix(data, "chess:start:"):
+		mode := strings.TrimPrefix(data, "chess:start:")
+		if mode != "pvp" {
+			mode = "ai"
+		}
+		gid := strconv.FormatInt(time.Now().UnixNano(), 36)
+		g := games.NewChessGame(mode, cq.From.ID)
+		b.mu.Lock()
+		b.chessSess[gid] = g
+		b.chessSess["chat:"+chatKey] = g
+		b.mu.Unlock()
+		b.sendChessBoard(chatID, msgID, g, gid, "بدأت المباراة — دور الأبيض (أنت)")
+
+	case strings.HasPrefix(data, "chess:from:"):
+		parts := strings.Split(data, ":")
+		if len(parts) != 4 {
+			return
+		}
+		gid := parts[2]
+		sq, _ := strconv.Atoi(parts[3])
+		b.mu.RLock()
+		g := b.chessSess[gid]
+		b.mu.RUnlock()
+		if g == nil || g.Status != "" {
+			return
+		}
+		if g.Mode == "ai" && g.Turn == -1 {
+			return
+		}
+		_ = b.Client.EditMessageReplyMarkup(chatID, msgID, chessDestKeyboard(g, gid, sq))
+
+	case strings.HasPrefix(data, "chess:back:"):
+		gid := strings.TrimPrefix(data, "chess:back:")
+		b.mu.RLock()
+		g := b.chessSess[gid]
+		b.mu.RUnlock()
+		if g == nil || g.Status != "" {
+			return
+		}
+		_ = b.Client.EditMessageReplyMarkup(chatID, msgID, chessPieceKeyboard(g, gid))
+
+	case strings.HasPrefix(data, "chess:resign:"):
+		gid := strings.TrimPrefix(data, "chess:resign:")
+		b.mu.Lock()
+		g := b.chessSess[gid]
+		if g != nil && g.Status == "" {
+			if g.Turn == 1 {
+				g.Status = "black_win"
+			} else {
+				g.Status = "white_win"
+			}
+		}
+		b.mu.Unlock()
+		if g != nil {
+			_ = b.Client.SendMessage(chatID, msgID, "تم الاستسلام وإنهاء مباراة الشطرنج.", chessModeKeyboard())
+		}
+
+	case strings.HasPrefix(data, "chess:to:"):
+		parts := strings.Split(data, ":")
+		if len(parts) != 5 {
+			return
+		}
+		gid := parts[2]
+		fromSq, _ := strconv.Atoi(parts[3])
+		toSq, _ := strconv.Atoi(parts[4])
+
+		b.mu.Lock()
+		g := b.chessSess[gid]
+		if g == nil || g.Status != "" {
+			b.mu.Unlock()
+			return
+		}
+		if !g.MakeMove(games.ChessMove{From: fromSq, To: toSq}) {
+			b.mu.Unlock()
+			return
+		}
+		note := fmt.Sprintf("نقلتك: %s -> %s", games.SquareName(fromSq), games.SquareName(toSq))
+		if g.Mode == "ai" && g.Status == "" && g.Turn == -1 {
+			if aiMove, ok := g.BestMove(3); ok {
+				g.MakeMove(aiMove)
+				note += fmt.Sprintf("\nرد البوت: %s -> %s", games.SquareName(aiMove.From), games.SquareName(aiMove.To))
+			}
+		}
+		b.mu.Unlock()
+		b.sendChessBoard(chatID, msgID, g, gid, note)
+
 	case strings.HasPrefix(data, "manga:pick:"):
 		parts := strings.Split(data, ":")
 		if len(parts) != 4 {
@@ -543,16 +737,45 @@ func (b *Bot) handleCallback(cq *CallbackQuery) {
 			return
 		}
 		chosen := ms.Results[idx]
-		chapters, err := commands.FetchMangaChaptersClean(chosen.ID)
+		chapters, err := commands.FetchMangaChaptersClean(chosen)
 		if err != nil {
 			_ = b.Client.SendMessage(chatID, msgID, escHTML(err.Error()), nil)
 			return
 		}
 		b.mu.Lock()
 		ms.Title = chosen.Title
+		ms.Source = chosen.Source
+		ms.CoverURL = chosen.CoverURL
+		ms.LangFilter = ""
 		ms.Chapters = chapters
 		b.mu.Unlock()
-		editCurrent(fmt.Sprintf("<b>[ %s — اختر الفصل ]</b>\n━━━━━━━━━━━━━━━━━━━━━━\nعدد الفصول المتاحة: %d", escHTML(chosen.Title), len(chapters)), buildMangaChapterKeyboard(parts[2], chapters, 0))
+
+		card := formatMangaCardText(chosen, len(chapters), 1)
+		if chosen.CoverURL != "" && !isInline {
+			_ = b.Client.SendPhotoURL(chatID, msgID, chosen.CoverURL, fmt.Sprintf("<b>[ %s ]</b>", escHTML(chosen.Title)))
+		}
+		editCurrent(card, buildMangaChapterKeyboard(parts[2], chapters, "", 0))
+
+	case strings.HasPrefix(data, "manga:filter:"):
+		parts := strings.Split(data, ":")
+		if len(parts) != 4 {
+			return
+		}
+		lang := parts[3]
+		if lang == "all" {
+			lang = ""
+		}
+		b.mu.Lock()
+		ms := b.mangaSess[parts[2]]
+		if ms != nil {
+			ms.LangFilter = lang
+		}
+		b.mu.Unlock()
+		if ms == nil {
+			return
+		}
+		filtered, _ := filterMangaChapters(ms.Chapters, lang)
+		editCurrent(fmt.Sprintf("<b>[ %s ]</b>\n━━━━━━━━━━━━━━━━━━━━━━\nعدد الفصول المعروضة: <code>%d</code>", escHTML(ms.Title), len(filtered)), buildMangaChapterKeyboard(parts[2], ms.Chapters, lang, 0))
 
 	case strings.HasPrefix(data, "manga:page:"):
 		parts := strings.Split(data, ":")
@@ -566,7 +789,17 @@ func (b *Bot) handleCallback(cq *CallbackQuery) {
 		if ms == nil {
 			return
 		}
-		editCurrent(fmt.Sprintf("<b>[ %s — اختر الفصل ]</b>\n━━━━━━━━━━━━━━━━━━━━━━\nصفحة %d", escHTML(ms.Title), page+1), buildMangaChapterKeyboard(parts[2], ms.Chapters, page))
+		editCurrent(fmt.Sprintf("<b>[ %s — صفحة %d ]</b>\n━━━━━━━━━━━━━━━━━━━━━━", escHTML(ms.Title), page+1), buildMangaChapterKeyboard(parts[2], ms.Chapters, ms.LangFilter, page))
+
+	case strings.HasPrefix(data, "manga:back:"):
+		sid := strings.TrimPrefix(data, "manga:back:")
+		b.mu.RLock()
+		ms := b.mangaSess[sid]
+		b.mu.RUnlock()
+		if ms == nil {
+			return
+		}
+		_ = b.Client.SendMessage(chatID, msgID, fmt.Sprintf("<b>[ %s ]</b>\n━━━━━━━━━━━━━━━━━━━━━━\nإجمالي الفصول: <code>%d</code>", escHTML(ms.Title), len(ms.Chapters)), buildMangaChapterKeyboard(sid, ms.Chapters, ms.LangFilter, 0))
 
 	case strings.HasPrefix(data, "manga:ch:"):
 		parts := strings.Split(data, ":")
@@ -585,7 +818,15 @@ func (b *Bot) handleCallback(cq *CallbackQuery) {
 			_ = b.Client.SendMessage(chatID, msgID, escHTML(err.Error()), nil)
 			return
 		}
-		_ = b.Client.SendDocumentBytes(chatID, msgID, fname, pdfBytes, ms.Title+" — Ch "+ms.Chapters[idx].Chapter)
+		var navRow []InlineKeyboardButton
+		if idx+1 < len(ms.Chapters) {
+			navRow = append(navRow, InlineKeyboardButton{Text: "الفصل السابق", CallbackData: fmt.Sprintf("manga:ch:%s:%d", parts[2], idx+1)})
+		}
+		navRow = append(navRow, InlineKeyboardButton{Text: "قائمة الفصول", CallbackData: "manga:back:" + parts[2]})
+		if idx > 0 {
+			navRow = append(navRow, InlineKeyboardButton{Text: "الفصل التالي", CallbackData: fmt.Sprintf("manga:ch:%s:%d", parts[2], idx-1)})
+		}
+		_ = b.Client.SendDocumentBytesWithMarkup(chatID, msgID, fname, pdfBytes, fmt.Sprintf("%s — الفصل %s", ms.Title, ms.Chapters[idx].Chapter), &InlineKeyboardMarkup{InlineKeyboard: [][]InlineKeyboardButton{navRow}})
 
 	case strings.HasPrefix(data, "novel:pick:"):
 		parts := strings.Split(data, ":")
@@ -1086,7 +1327,13 @@ func (b *Bot) handleMessage(msg *Message) {
 		}
 		_ = b.Client.SendMessage(chatID, msgID, escHTML(commands.InspectURLClean(u, true)), nil)
 
-	// Section 05: Games (Akinator)
+	// Section 05: Games (Akinator, Chess, XO)
+	case "/chess", ".شطرنج":
+		_ = b.Client.SendMessage(chatID, msgID, "<b>[ الشطرنج الاحترافي ]</b>\n━━━━━━━━━━━━━━━━━━━━━━\nاختر نمط اللعب للبدء:", chessModeKeyboard())
+
+	case "/xo", ".اكس او":
+		_ = b.Client.SendMessage(chatID, msgID, "<b>[ لعبة X - O ]</b>\n━━━━━━━━━━━━━━━━━━━━━━\nاختر نمط اللعب للبدء:", xoModeKeyboard())
+
 	case "/akinator", ".اكيناتور", ".أكيناتور", ".مارد", ".المارد":
 		state, err := commands.StartAkinatorClean()
 		if err != nil {
@@ -1281,25 +1528,78 @@ func (b *Bot) sendWikiRichMessage(chatID, msgID int64, res *commands.WikiRichRes
 	_ = b.Client.SendMessage(chatID, msgID, body, mk)
 }
 
-func buildMangaChapterKeyboard(sid string, chapters []commands.MangaChapterCandidate, page int) *InlineKeyboardMarkup {
-	const perPage = 8
-	start := page * perPage
-	if start >= len(chapters) {
-		start = 0
+func formatMangaCardText(m commands.MangaCandidate, totalCh int, page int) string {
+	src := "MangaDex"
+	if m.Source == "mangapill" {
+		src = "MangaPill"
+	}
+	meta := src
+	if m.Status != "" && m.Status != src {
+		meta += " | " + m.Status
+	}
+	if m.Year > 0 {
+		meta += fmt.Sprintf(" | %d", m.Year)
+	}
+	return fmt.Sprintf("<b>[ %s ]</b>\n━━━━━━━━━━━━━━━━━━━━━━\nالمصدر: <code>%s</code>\nإجمالي الفصول المتاحة: <code>%d</code>\nصفحة: <code>%d</code>\n\nاختر الفصل المطلوب للتحميل بصيغة PDF:", escHTML(m.Title), escHTML(meta), totalCh, page)
+}
+
+func filterMangaChapters(chapters []commands.MangaChapterCandidate, lang string) ([]commands.MangaChapterCandidate, []int) {
+	var filtered []commands.MangaChapterCandidate
+	var indices []int
+	for i, c := range chapters {
+		if lang == "" || strings.EqualFold(c.Lang, lang) {
+			filtered = append(filtered, c)
+			indices = append(indices, i)
+		}
+	}
+	return filtered, indices
+}
+
+func buildMangaChapterKeyboard(sid string, chapters []commands.MangaChapterCandidate, langFilter string, page int) *InlineKeyboardMarkup {
+	arCount, enCount := 0, 0
+	for _, c := range chapters {
+		if strings.EqualFold(c.Lang, "ar") {
+			arCount++
+		} else if strings.EqualFold(c.Lang, "en") {
+			enCount++
+		}
+	}
+
+	filtered, origIndices := filterMangaChapters(chapters, langFilter)
+	const perPage = 10
+	totalPages := (len(filtered) + perPage - 1) / perPage
+	if totalPages < 1 {
+		totalPages = 1
+	}
+	if page < 0 {
 		page = 0
+	} else if page >= totalPages {
+		page = totalPages - 1
 	}
+
+	start := page * perPage
 	end := start + perPage
-	if end > len(chapters) {
-		end = len(chapters)
+	if end > len(filtered) {
+		end = len(filtered)
 	}
+
 	var rows [][]InlineKeyboardButton
+	if arCount > 0 && enCount > 0 {
+		rows = append(rows, []InlineKeyboardButton{
+			{Text: fmt.Sprintf("الكل (%d)", len(chapters)), CallbackData: fmt.Sprintf("manga:filter:%s:all", sid)},
+			{Text: fmt.Sprintf("عربي (%d)", arCount), CallbackData: fmt.Sprintf("manga:filter:%s:ar", sid)},
+			{Text: fmt.Sprintf("إنجليزي (%d)", enCount), CallbackData: fmt.Sprintf("manga:filter:%s:en", sid)},
+		})
+	}
+
 	var row []InlineKeyboardButton
 	for i := start; i < end; i++ {
-		c := chapters[i]
+		c := filtered[i]
+		origIdx := origIndices[i]
 		lbl := fmt.Sprintf("Ch %s [%s]", c.Chapter, strings.ToUpper(c.Lang))
 		row = append(row, InlineKeyboardButton{
 			Text:         lbl,
-			CallbackData: fmt.Sprintf("manga:ch:%s:%d", sid, i),
+			CallbackData: fmt.Sprintf("manga:ch:%s:%d", sid, origIdx),
 		})
 		if len(row) == 2 {
 			rows = append(rows, row)
@@ -1309,17 +1609,59 @@ func buildMangaChapterKeyboard(sid string, chapters []commands.MangaChapterCandi
 	if len(row) > 0 {
 		rows = append(rows, row)
 	}
-	var nav []InlineKeyboardButton
-	if page > 0 {
-		nav = append(nav, InlineKeyboardButton{Text: "السابق", CallbackData: fmt.Sprintf("manga:page:%s:%d", sid, page-1)})
-	}
-	if end < len(chapters) {
-		nav = append(nav, InlineKeyboardButton{Text: "التالي", CallbackData: fmt.Sprintf("manga:page:%s:%d", sid, page+1)})
-	}
-	if len(nav) > 0 {
+
+	if totalPages > 1 {
+		var nav []InlineKeyboardButton
+		if page > 0 {
+			nav = append(nav, InlineKeyboardButton{Text: "<< الأول", CallbackData: fmt.Sprintf("manga:page:%s:0", sid)})
+			nav = append(nav, InlineKeyboardButton{Text: "< السابق", CallbackData: fmt.Sprintf("manga:page:%s:%d", sid, page-1)})
+		}
+		nav = append(nav, InlineKeyboardButton{Text: fmt.Sprintf("%d/%d", page+1, totalPages), CallbackData: fmt.Sprintf("manga:page:%s:%d", sid, page)})
+		if page+1 < totalPages {
+			nav = append(nav, InlineKeyboardButton{Text: "التالي >", CallbackData: fmt.Sprintf("manga:page:%s:%d", sid, page+1)})
+			nav = append(nav, InlineKeyboardButton{Text: "الأخير >>", CallbackData: fmt.Sprintf("manga:page:%s:%d", sid, totalPages-1)})
+		}
 		rows = append(rows, nav)
 	}
 	return &InlineKeyboardMarkup{InlineKeyboard: rows}
+}
+
+func (b *Bot) sendChessBoard(chatID, replyToID int64, g *games.ChessGame, gid, note string) {
+	pngBytes, err := g.RenderBoardPNG()
+	if err != nil {
+		_ = b.Client.SendMessage(chatID, replyToID, "تعذر رسم رقعة الشطرنج.", nil)
+		return
+	}
+	turnTxt := "الأبيض"
+	if g.Turn == -1 {
+		turnTxt = "الأسود"
+	}
+	statusLine := "الدور: <b>" + turnTxt + "</b>"
+	if g.InCheck(g.Turn) && g.Status == "" {
+		statusLine += " (كش ملك!)"
+	}
+	var mk *InlineKeyboardMarkup
+	switch g.Status {
+	case "white_win":
+		statusLine = "انتهت المباراة: <b>فاز الأبيض (كش مات)</b>"
+		mk = chessModeKeyboard()
+	case "black_win":
+		statusLine = "انتهت المباراة: <b>فاز الأسود (كش مات)</b>"
+		mk = chessModeKeyboard()
+	case "stalemate":
+		statusLine = "انتهت المباراة: <b>تعادل (Stalemate)</b>"
+		mk = chessModeKeyboard()
+	case "draw":
+		statusLine = "انتهت المباراة: <b>تعادل</b>"
+		mk = chessModeKeyboard()
+	default:
+		mk = chessPieceKeyboard(g, gid)
+	}
+	caption := fmt.Sprintf("<b>[ الشطرنج ]</b>\n━━━━━━━━━━━━━━━━━━━━━━\n%s", statusLine)
+	if note != "" {
+		caption += "\n" + escHTML(note)
+	}
+	_ = b.Client.SendPhotoBytesWithMarkup(chatID, replyToID, "chess.png", pngBytes, caption, mk)
 }
 
 func (b *Bot) sendPinterestCategory(chatID, replyToID int64, query, aspect string, count int) {

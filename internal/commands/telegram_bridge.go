@@ -17,9 +17,11 @@ import (
 	"net/url"
 	"os"
 	"os/exec"
+	"regexp"
 	"runtime/debug"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/bregydoc/gtranslate"
@@ -1086,16 +1088,19 @@ func TransparentBGStickerBytes(raw []byte) ([]byte, error) {
 	return stickers.GenerateSticker(pngBuf.Bytes(), false, "BAYMAX", "Cutout")
 }
 
-// MangaCandidate represents a Manga/Manhwa search result for Telegram.
+// MangaCandidate represents a Manga/Manhwa search result from MangaDex or MangaPill.
 type MangaCandidate struct {
-	ID     string
-	Title  string
-	Status string
-	Year   int
+	Source   string // "mangadex" or "mangapill"
+	ID       string
+	Title    string
+	Status   string
+	Year     int
+	CoverURL string
 }
 
-// MangaChapterCandidate represents a chapter entry with backup scanlations.
+// MangaChapterCandidate represents a chapter entry with source & backup scanlations.
 type MangaChapterCandidate struct {
+	Source    string // "mangadex" or "mangapill"
 	ID        string
 	BackupIDs []string
 	Chapter   string
@@ -1104,15 +1109,69 @@ type MangaChapterCandidate struct {
 	Pages     int
 }
 
-// SearchMangaListClean queries MangaDex for Manga/Manhwa results.
-func SearchMangaListClean(query string) ([]MangaCandidate, error) {
+var (
+	reMPCard    = regexp.MustCompile(`(?is)href="(/manga/\d+/[^"]+)"[^>]*>.*?<div[^>]*class="[^"]*font-black[^"]*"[^>]*>([^<]+)</div>`)
+	reMPCover   = regexp.MustCompile(`(?is)href="(/manga/\d+/[^"]+)"[^>]*>.*?data-src="([^"]+)"`)
+	reMPChapter = regexp.MustCompile(`(?is)<a[^>]+href="(/chapters/[^"]+)"[^>]*>([^<]+)</a>`)
+	reMPPageImg = regexp.MustCompile(`data-src="(https?://[^"]+)"`)
+)
+
+func searchMangaPill(query string) []MangaCandidate {
+	u := "https://mangapill.com/search?q=" + url.QueryEscape(query)
+	req, err := http.NewRequest("GET", u, nil)
+	if err != nil {
+		return nil
+	}
+	req.Header.Set("User-Agent", "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 Chrome/125.0.0.0 Safari/537.36")
+	resp, err := mangaHTTP.Do(req)
+	if err != nil {
+		return nil
+	}
+	defer resp.Body.Close()
+	body, _ := io.ReadAll(io.LimitReader(resp.Body, 1024*1024))
+	htmlStr := string(body)
+
+	covers := make(map[string]string)
+	for _, m := range reMPCover.FindAllStringSubmatch(htmlStr, -1) {
+		covers[m[1]] = m[2]
+	}
+
+	var out []MangaCandidate
+	seen := make(map[string]bool)
+	for _, m := range reMPCard.FindAllStringSubmatch(htmlStr, -1) {
+		path := strings.TrimSpace(m[1])
+		title := strings.TrimSpace(m[2])
+		if path == "" || title == "" || seen[path] {
+			continue
+		}
+		seen[path] = true
+		out = append(out, MangaCandidate{
+			Source:   "mangapill",
+			ID:       path,
+			Title:    title,
+			Status:   "MangaPill",
+			CoverURL: covers[path],
+		})
+		if len(out) >= 6 {
+			break
+		}
+	}
+	return out
+}
+
+func searchMangaDex(query string) []MangaCandidate {
 	apiURL := fmt.Sprintf(
-		"https://api.mangadex.org/manga?title=%s&limit=8&hasAvailableChapters=true&availableTranslatedLanguage%%5B%%5D=en&availableTranslatedLanguage%%5B%%5D=ar&contentRating%%5B%%5D=safe&contentRating%%5B%%5D=suggestive&order%%5BfollowedCount%%5D=desc",
+		"https://api.mangadex.org/manga?title=%s&limit=8&includes[]=cover_art&contentRating[]=safe&contentRating[]=suggestive&contentRating[]=erotica&order[followedCount]=desc",
 		url.QueryEscape(query),
 	)
-	resp, err := mangaHTTP.Get(apiURL)
+	req, err := http.NewRequest("GET", apiURL, nil)
 	if err != nil {
-		return nil, err
+		return nil
+	}
+	req.Header.Set("User-Agent", "BaymaxBot/2.0")
+	resp, err := mangaHTTP.Do(req)
+	if err != nil {
+		return nil
 	}
 	defer resp.Body.Close()
 	var parsed struct {
@@ -1124,33 +1183,134 @@ func SearchMangaListClean(query string) ([]MangaCandidate, error) {
 				Status    string              `json:"status"`
 				Year      int                 `json:"year"`
 			} `json:"attributes"`
+			Relationships []struct {
+				Type       string `json:"type"`
+				Attributes struct {
+					FileName string `json:"fileName"`
+				} `json:"attributes"`
+			} `json:"relationships"`
 		} `json:"data"`
 	}
-	if err := json.NewDecoder(resp.Body).Decode(&parsed); err != nil || len(parsed.Data) == 0 {
-		return nil, fmt.Errorf("لم يتم العثور على مانجا بهذا الاسم")
+	if err := json.NewDecoder(resp.Body).Decode(&parsed); err != nil {
+		return nil
 	}
 	var out []MangaCandidate
 	for _, d := range parsed.Data {
+		cover := ""
+		for _, rel := range d.Relationships {
+			if rel.Type == "cover_art" && rel.Attributes.FileName != "" {
+				cover = fmt.Sprintf("https://uploads.mangadex.org/covers/%s/%s.512.jpg", d.ID, rel.Attributes.FileName)
+				break
+			}
+		}
 		out = append(out, MangaCandidate{
-			ID:     d.ID,
-			Title:  pickMangaTitle(d.Attributes),
-			Status: d.Attributes.Status,
-			Year:   d.Attributes.Year,
+			Source:   "mangadex",
+			ID:       d.ID,
+			Title:    pickMangaTitle(d.Attributes),
+			Status:   d.Attributes.Status,
+			Year:     d.Attributes.Year,
+			CoverURL: cover,
+		})
+	}
+	return out
+}
+
+// SearchMangaListClean queries both MangaDex and MangaPill concurrently so licensed/popular series always have full chapters.
+func SearchMangaListClean(query string) ([]MangaCandidate, error) {
+	var dexRes, pillRes []MangaCandidate
+	var wg sync.WaitGroup
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		dexRes = searchMangaDex(query)
+	}()
+	go func() {
+		defer wg.Done()
+		pillRes = searchMangaPill(query)
+	}()
+	wg.Wait()
+
+	var combined []MangaCandidate
+	maxDex := 5
+	if len(dexRes) < maxDex {
+		maxDex = len(dexRes)
+	}
+	maxPill := 5
+	if len(pillRes) < maxPill {
+		maxPill = len(pillRes)
+	}
+	// Interleave top results from both sources
+	for i := 0; i < maxDex || i < maxPill; i++ {
+		if i < maxDex {
+			combined = append(combined, dexRes[i])
+		}
+		if i < maxPill {
+			combined = append(combined, pillRes[i])
+		}
+	}
+	if len(combined) == 0 {
+		return nil, fmt.Errorf("لم يتم العثور على مانجا أو مانهوا بهذا الاسم")
+	}
+	return combined, nil
+}
+
+func fetchMangaPillChapters(mangaPath string) ([]MangaChapterCandidate, error) {
+	req, err := http.NewRequest("GET", "https://mangapill.com"+mangaPath, nil)
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("User-Agent", "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 Chrome/125.0.0.0 Safari/537.36")
+	resp, err := mangaHTTP.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	body, _ := io.ReadAll(io.LimitReader(resp.Body, 2*1024*1024))
+	matches := reMPChapter.FindAllStringSubmatch(string(body), -1)
+	if len(matches) == 0 {
+		return nil, fmt.Errorf("لا توجد فصول متاحة")
+	}
+	var out []MangaChapterCandidate
+	seen := make(map[string]bool)
+	for _, m := range matches {
+		chPath := strings.TrimSpace(m[1])
+		label := strings.TrimSpace(m[2])
+		if chPath == "" || seen[chPath] {
+			continue
+		}
+		seen[chPath] = true
+		chNum := label
+		low := strings.ToLower(label)
+		if idx := strings.LastIndex(low, "chapter"); idx >= 0 {
+			chNum = strings.TrimSpace(label[idx+len("chapter"):])
+		}
+		out = append(out, MangaChapterCandidate{
+			Source:  "mangapill",
+			ID:      chPath,
+			Chapter: chNum,
+			Title:   label,
+			Lang:    "en",
 		})
 	}
 	return out, nil
 }
 
-// FetchMangaChaptersClean fetches available AR/EN chapters for a MangaDex ID.
-func FetchMangaChaptersClean(mangaID string) ([]MangaChapterCandidate, error) {
+// FetchMangaChaptersClean fetches all available chapters for a MangaCandidate (raising limit to 4000 and auto-falling back to MangaPill).
+func FetchMangaChaptersClean(cand MangaCandidate) ([]MangaChapterCandidate, error) {
+	if cand.Source == "mangapill" {
+		return fetchMangaPillChapters(cand.ID)
+	}
+
 	var all []mangaChapter
 	offset := 0
-	for offset < 1000 {
+	for offset < 4000 {
 		apiURL := fmt.Sprintf(
-			"https://api.mangadex.org/manga/%s/feed?translatedLanguage%%5B%%5D=ar&translatedLanguage%%5B%%5D=en&order%%5Bchapter%%5D=desc&limit=500&offset=%d&contentRating%%5B%%5D=safe&contentRating%%5B%%5D=suggestive",
-			mangaID, offset,
+			"https://api.mangadex.org/manga/%s/feed?translatedLanguage%%5B%%5D=ar&translatedLanguage%%5B%%5D=en&order%%5Bchapter%%5D=desc&limit=500&offset=%d&contentRating%%5B%%5D=safe&contentRating%%5B%%5D=suggestive&contentRating%%5B%%5D=erotica",
+			cand.ID, offset,
 		)
-		resp, err := mangaHTTP.Get(apiURL)
+		req, _ := http.NewRequest("GET", apiURL, nil)
+		req.Header.Set("User-Agent", "BaymaxBot/2.0")
+		resp, err := mangaHTTP.Do(req)
 		if err != nil {
 			break
 		}
@@ -1192,27 +1352,117 @@ func FetchMangaChaptersClean(mangaID string) ([]MangaChapterCandidate, error) {
 			break
 		}
 	}
-	if len(all) == 0 {
+
+	if len(all) == 0 && cand.Title != "" {
+		// Automatic fallback to MangaPill if MangaDex has 0 chapters (e.g. DMCA'd manhwa)
+		if pills := searchMangaPill(cand.Title); len(pills) > 0 {
+			if chs, err := fetchMangaPillChapters(pills[0].ID); err == nil && len(chs) > 0 {
+				return chs, nil
+			}
+		}
 		return nil, fmt.Errorf("لا توجد فصول متاحة لهذه المانجا")
 	}
+
 	entries := groupChaptersByLanguage(all)
 	var out []MangaChapterCandidate
 	for _, e := range entries {
-		ch := e.preferred()
-		if ch == nil {
-			continue
+		if e.Ar != nil {
+			out = append(out, MangaChapterCandidate{
+				Source: "mangadex", ID: e.Ar.ID, BackupIDs: e.Ar.BackupIDs,
+				Chapter: e.Ar.Chapter, Title: e.Ar.Title, Lang: "ar", Pages: e.Ar.Pages,
+			})
 		}
-		out = append(out, MangaChapterCandidate{
-			ID: ch.ID, BackupIDs: ch.BackupIDs, Chapter: ch.Chapter,
-			Title: ch.Title, Lang: ch.Lang, Pages: ch.Pages,
-		})
+		if e.En != nil {
+			out = append(out, MangaChapterCandidate{
+				Source: "mangadex", ID: e.En.ID, BackupIDs: e.En.BackupIDs,
+				Chapter: e.En.Chapter, Title: e.En.Title, Lang: "en", Pages: e.En.Pages,
+			})
+		}
 	}
 	return out, nil
 }
 
-// BuildMangaChapterPDFBytes downloads chapter pages and builds a PDF document.
+func downloadMangaPillPages(chPath string) ([][]byte, error) {
+	req, err := http.NewRequest("GET", "https://mangapill.com"+chPath, nil)
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("User-Agent", "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 Chrome/125.0.0.0 Safari/537.36")
+	resp, err := mangaHTTP.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	body, _ := io.ReadAll(io.LimitReader(resp.Body, 2*1024*1024))
+	matches := reMPPageImg.FindAllStringSubmatch(string(body), -1)
+	if len(matches) == 0 {
+		return nil, fmt.Errorf("لم يتم العثور على صفحات الفصل")
+	}
+
+	pages := make([][]byte, len(matches))
+	var wg sync.WaitGroup
+	sem := make(chan struct{}, 6)
+	for i, m := range matches {
+		wg.Add(1)
+		go func(idx int, imgURL string) {
+			defer wg.Done()
+			sem <- struct{}{}
+			defer func() { <-sem }()
+			ireq, err := http.NewRequest("GET", imgURL, nil)
+			if err != nil {
+				return
+			}
+			ireq.Header.Set("User-Agent", "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 Chrome/125.0.0.0 Safari/537.36")
+			ireq.Header.Set("Referer", "https://mangapill.com/")
+			iresp, err := mangaHTTP.Do(ireq)
+			if err != nil {
+				return
+			}
+			defer iresp.Body.Close()
+			if iresp.StatusCode == 200 {
+				data, _ := io.ReadAll(io.LimitReader(iresp.Body, 8*1024*1024))
+				if len(data) > 500 {
+					pages[idx] = data
+				}
+			}
+		}(i, m[1])
+	}
+	wg.Wait()
+
+	var valid [][]byte
+	for _, p := range pages {
+		if len(p) > 0 {
+			valid = append(valid, p)
+		}
+	}
+	if len(valid) == 0 {
+		return nil, fmt.Errorf("فشل تحميل صور الفصل")
+	}
+	return valid, nil
+}
+
+// BuildMangaChapterPDFBytes downloads chapter pages from MangaDex or MangaPill and builds a PDF document.
 func BuildMangaChapterPDFBytes(mangaTitle string, ch MangaChapterCandidate) ([]byte, string, error) {
 	defer debug.FreeOSMemory()
+	safe := strings.ReplaceAll(mangaTitle, "/", "-")
+	if safe == "" {
+		safe = "Manga"
+	}
+
+	if ch.Source == "mangapill" {
+		pages, err := downloadMangaPillPages(ch.ID)
+		if err != nil {
+			return nil, "", err
+		}
+		pdfBytes, err := buildMangaPDF(pages)
+		pages = nil
+		debug.FreeOSMemory()
+		if err != nil || len(pdfBytes) == 0 {
+			return nil, "", fmt.Errorf("فشل تجميع الفصل في ملف PDF")
+		}
+		return pdfBytes, fmt.Sprintf("%s_Ch_%s.pdf", safe, ch.Chapter), nil
+	}
+
 	candidateIDs := append([]string{ch.ID}, ch.BackupIDs...)
 	atHome, err := fetchAtHomeServer(candidateIDs)
 	if err != nil {
@@ -1240,10 +1490,6 @@ func BuildMangaChapterPDFBytes(mangaTitle string, ch MangaChapterCandidate) ([]b
 	}
 	if err != nil || len(pdfBytes) == 0 {
 		return nil, "", fmt.Errorf("فشل تجميع الفصل في ملف PDF")
-	}
-	safe := strings.ReplaceAll(mangaTitle, "/", "-")
-	if safe == "" {
-		safe = "Manga"
 	}
 	return pdfBytes, fmt.Sprintf("%s_Ch_%s_%s.pdf", safe, ch.Chapter, strings.ToUpper(ch.Lang)), nil
 }

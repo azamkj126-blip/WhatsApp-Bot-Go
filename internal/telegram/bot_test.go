@@ -52,8 +52,13 @@ func TestMenus_ZeroEmojis(t *testing.T) {
 		pinMatchPeopleKeyboard("abc"),
 		akiQuestionKeyboard(false),
 		akiQuestionKeyboard(true),
+		xoModeKeyboard(),
+		chessModeKeyboard(),
 		quranJuzKeyboard(1),
 		quranJuzKeyboard(2),
+	}
+	if !strings.Contains(categoryMenuText("5"), "شطرنج") || !strings.Contains(categoryMenuText("5"), "X") {
+		t.Errorf("categoryMenuText(5) should mention Chess and X-O: %s", categoryMenuText("5"))
 	}
 	for i, mk := range markups {
 		for _, row := range mk.InlineKeyboard {
