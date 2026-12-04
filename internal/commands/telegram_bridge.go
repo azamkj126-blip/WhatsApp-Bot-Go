@@ -1119,7 +1119,47 @@ var (
 	reWCCard    = regexp.MustCompile(`(?is)<a[^>]+href="(https://weebcentral\.com/series/([A-Z0-9]+)/[^"]+)"[^>]*>.*?<img[^>]+src="([^"]+)"[^>]+alt="([^"]+?)\s+cover"`)
 	reWCChapter = regexp.MustCompile(`(?is)href="(/chapters/[A-Z0-9]+)"[^>]*>.*?<span[^>]*class=""[^>]*>([^<]+)</span>`)
 	reWCPageImg = regexp.MustCompile(`(?is)<img[^>]+src="(https?://[^"]+)"`)
+
+	reTXCard    = regexp.MustCompile(`(?is)<a[^>]+href="https://olympustaff\.com/series/([^"/\s]+)"[^>]*>.*?<img[^>]+src="([^"]+)"[^>]*alt="([^"]+)"`)
+	reTXPageImg = regexp.MustCompile(`(?is)src="(https://cdn\.olympustaff\.com/uploads/[^"]+)"`)
 )
+
+func searchTeamX(query string) []MangaCandidate {
+	u := "https://olympustaff.com/ajax/search?keyword=" + url.QueryEscape(query)
+	req, err := http.NewRequest("GET", u, nil)
+	if err != nil {
+		return nil
+	}
+	req.Header.Set("User-Agent", "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 Chrome/125.0.0.0 Safari/537.36")
+	resp, err := mangaHTTP.Do(req)
+	if err != nil {
+		return nil
+	}
+	defer resp.Body.Close()
+	body, _ := io.ReadAll(io.LimitReader(resp.Body, 1024*1024))
+	var out []MangaCandidate
+	seen := make(map[string]bool)
+	for _, m := range reTXCard.FindAllStringSubmatch(string(body), -1) {
+		slug := strings.TrimSpace(m[1])
+		cover := strings.TrimSpace(m[2])
+		title := html.UnescapeString(strings.TrimSpace(m[3]))
+		if slug == "" || title == "" || seen[slug] {
+			continue
+		}
+		seen[slug] = true
+		out = append(out, MangaCandidate{
+			Source:   "teamx",
+			ID:       slug,
+			Title:    title,
+			Status:   "Team-X (عربي)",
+			CoverURL: cover,
+		})
+		if len(out) >= 6 {
+			break
+		}
+	}
+	return out
+}
 
 func searchWeebCentral(query string) []MangaCandidate {
 	u := "https://weebcentral.com/search/data?text=" + url.QueryEscape(query) + "&sort=Best+Match&order=Descending&official=Any&anime=Any&adult=Any&display_mode=Full+Display"
@@ -1258,11 +1298,15 @@ func searchMangaDex(query string) []MangaCandidate {
 	return out
 }
 
-// SearchMangaListClean queries MangaDex, WeebCentral, and MangaPill concurrently so licensed/popular series always have full chapters.
+// SearchMangaListClean queries Team-X (Arabic), WeebCentral, MangaDex, and MangaPill concurrently.
 func SearchMangaListClean(query string) ([]MangaCandidate, error) {
-	var dexRes, wcRes, pillRes []MangaCandidate
+	var txRes, dexRes, wcRes, pillRes []MangaCandidate
 	var wg sync.WaitGroup
-	wg.Add(3)
+	wg.Add(4)
+	go func() {
+		defer wg.Done()
+		txRes = searchTeamX(query)
+	}()
 	go func() {
 		defer wg.Done()
 		dexRes = searchMangaDex(query)
@@ -1278,16 +1322,25 @@ func SearchMangaListClean(query string) ([]MangaCandidate, error) {
 	wg.Wait()
 
 	// If user had a slight typo (e.g. "reper"), MangaDex often resolves the canonical English title;
-	// re-query WeebCentral with that canonical title so full chapters are available.
-	if len(wcRes) == 0 && len(dexRes) > 0 && !strings.EqualFold(dexRes[0].Title, query) {
-		wcRes = searchWeebCentral(dexRes[0].Title)
+	// re-query Team-X and WeebCentral with that canonical title.
+	if len(dexRes) > 0 && !strings.EqualFold(dexRes[0].Title, query) {
+		if len(txRes) == 0 {
+			txRes = searchTeamX(dexRes[0].Title)
+		}
+		if len(wcRes) == 0 {
+			wcRes = searchWeebCentral(dexRes[0].Title)
+		}
 	}
 
 	var combined []MangaCandidate
-	maxDex := minInt(len(dexRes), 4)
+	maxTX := minInt(len(txRes), 4)
 	maxWC := minInt(len(wcRes), 4)
-	maxPill := minInt(len(pillRes), 4)
-	for i := 0; i < maxDex || i < maxWC || i < maxPill; i++ {
+	maxDex := minInt(len(dexRes), 4)
+	maxPill := minInt(len(pillRes), 3)
+	for i := 0; i < maxTX || i < maxWC || i < maxDex || i < maxPill; i++ {
+		if i < maxTX {
+			combined = append(combined, txRes[i])
+		}
 		if i < maxWC {
 			combined = append(combined, wcRes[i])
 		}
@@ -1302,6 +1355,64 @@ func SearchMangaListClean(query string) ([]MangaCandidate, error) {
 		return nil, fmt.Errorf("لم يتم العثور على مانجا أو مانهوا بهذا الاسم")
 	}
 	return combined, nil
+}
+
+func fetchTeamXChapters(slug string) ([]MangaChapterCandidate, error) {
+	reCh := regexp.MustCompile(`href="https://olympustaff\.com/series/` + regexp.QuoteMeta(slug) + `/([0-9]+(?:\.[0-9]+)?)"`)
+	seen := make(map[string]bool)
+	var nums []string
+
+	for page := 1; page <= 15; page++ {
+		u := fmt.Sprintf("https://olympustaff.com/series/%s?page=%d", slug, page)
+		req, err := http.NewRequest("GET", u, nil)
+		if err != nil {
+			break
+		}
+		req.Header.Set("User-Agent", "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 Chrome/125.0.0.0 Safari/537.36")
+		resp, err := mangaHTTP.Do(req)
+		if err != nil {
+			break
+		}
+		body, _ := io.ReadAll(io.LimitReader(resp.Body, 2*1024*1024))
+		resp.Body.Close()
+		matches := reCh.FindAllStringSubmatch(string(body), -1)
+		added := 0
+		for _, m := range matches {
+			ch := strings.TrimSpace(m[1])
+			if ch != "" && !seen[ch] {
+				seen[ch] = true
+				nums = append(nums, ch)
+				added++
+			}
+		}
+		if added == 0 && page > 1 {
+			break
+		}
+	}
+	if len(nums) == 0 {
+		return nil, fmt.Errorf("لا توجد فصول عربية متاحة")
+	}
+	// Sort chapters descending numerically
+	for i := 0; i < len(nums); i++ {
+		for j := i + 1; j < len(nums); j++ {
+			a, _ := strconv.ParseFloat(nums[i], 64)
+			b, _ := strconv.ParseFloat(nums[j], 64)
+			if b > a {
+				nums[i], nums[j] = nums[j], nums[i]
+			}
+		}
+	}
+	out := make([]MangaChapterCandidate, 0, len(nums))
+	for _, ch := range nums {
+		out = append(out, MangaChapterCandidate{
+			Source:  "teamx",
+			ID:      fmt.Sprintf("https://olympustaff.com/series/%s/%s", slug, ch),
+			Chapter: ch,
+			Title:   "الفصل " + ch,
+			Lang:    "ar",
+		})
+	}
+	return out, nil
 }
 
 func minInt(a, b int) int {
@@ -1397,9 +1508,11 @@ func fetchMangaPillChapters(mangaPath string) ([]MangaChapterCandidate, error) {
 	return out, nil
 }
 
-// FetchMangaChaptersClean fetches all available chapters for a MangaCandidate (raising limit to 4000 and auto-merging WeebCentral/MangaPill when incomplete).
+// FetchMangaChaptersClean fetches all available chapters for a MangaCandidate (raising limit to 4000 and auto-merging Team-X/WeebCentral/MangaPill).
 func FetchMangaChaptersClean(cand MangaCandidate) ([]MangaChapterCandidate, error) {
 	switch cand.Source {
+	case "teamx":
+		return fetchTeamXChapters(cand.ID)
 	case "weebcentral":
 		return fetchWeebCentralChapters(cand.ID)
 	case "mangapill":
@@ -1461,8 +1574,10 @@ func FetchMangaChaptersClean(cand MangaCandidate) ([]MangaChapterCandidate, erro
 	entries := groupChaptersByLanguage(all)
 	var out []MangaChapterCandidate
 	enCount := 0
+	arCount := 0
 	for _, e := range entries {
 		if e.Ar != nil {
+			arCount++
 			out = append(out, MangaChapterCandidate{
 				Source: "mangadex", ID: e.Ar.ID, BackupIDs: e.Ar.BackupIDs,
 				Chapter: e.Ar.Chapter, Title: e.Ar.Title, Lang: "ar", Pages: e.Ar.Pages,
@@ -1477,8 +1592,22 @@ func FetchMangaChaptersClean(cand MangaCandidate) ([]MangaChapterCandidate, erro
 		}
 	}
 
-	// If MangaDex has incomplete English chapters (e.g. only 3 chapters for Reaper of the Drifting Moon),
-	// enrich from WeebCentral or MangaPill so all chapters are available.
+	// Enrich missing Arabic chapters from Team-X (olympustaff.com)
+	if arCount < 10 && cand.Title != "" {
+		if txs := searchTeamX(cand.Title); len(txs) > 0 {
+			if txChs, err := fetchTeamXChapters(txs[0].ID); err == nil && len(txChs) > arCount {
+				var nonAr []MangaChapterCandidate
+				for _, c := range out {
+					if c.Lang != "ar" {
+						nonAr = append(nonAr, c)
+					}
+				}
+				out = append(txChs, nonAr...)
+			}
+		}
+	}
+
+	// If MangaDex has incomplete English chapters, enrich from WeebCentral or MangaPill.
 	if enCount < 20 && cand.Title != "" {
 		var altChs []MangaChapterCandidate
 		if wcs := searchWeebCentral(cand.Title); len(wcs) > 0 {
@@ -1605,7 +1734,30 @@ func downloadMangaPillPages(chPath string) ([][]byte, error) {
 	return downloadImageURLs(urls, "https://mangapill.com/")
 }
 
-// BuildMangaChapterPDFBytes downloads chapter pages from WeebCentral, MangaPill, or MangaDex and builds a PDF document.
+func downloadTeamXPages(chURL string) ([][]byte, error) {
+	req, err := http.NewRequest("GET", chURL, nil)
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("User-Agent", "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 Chrome/125.0.0.0 Safari/537.36")
+	resp, err := mangaHTTP.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	body, _ := io.ReadAll(io.LimitReader(resp.Body, 2*1024*1024))
+	matches := reTXPageImg.FindAllStringSubmatch(string(body), -1)
+	if len(matches) == 0 {
+		return nil, fmt.Errorf("لم يتم العثور على صفحات الفصل")
+	}
+	var urls []string
+	for _, m := range matches {
+		urls = append(urls, m[1])
+	}
+	return downloadImageURLs(urls, "https://olympustaff.com/")
+}
+
+// BuildMangaChapterPDFBytes downloads chapter pages from Team-X, WeebCentral, MangaPill, or MangaDex and builds a PDF document.
 func BuildMangaChapterPDFBytes(mangaTitle string, ch MangaChapterCandidate) ([]byte, string, error) {
 	defer debug.FreeOSMemory()
 	safe := strings.ReplaceAll(mangaTitle, "/", "-")
@@ -1613,12 +1765,15 @@ func BuildMangaChapterPDFBytes(mangaTitle string, ch MangaChapterCandidate) ([]b
 		safe = "Manga"
 	}
 
-	if ch.Source == "weebcentral" || ch.Source == "mangapill" {
+	if ch.Source == "teamx" || ch.Source == "weebcentral" || ch.Source == "mangapill" {
 		var pages [][]byte
 		var err error
-		if ch.Source == "weebcentral" {
+		switch ch.Source {
+		case "teamx":
+			pages, err = downloadTeamXPages(ch.ID)
+		case "weebcentral":
 			pages, err = downloadWeebCentralPages(ch.ID)
-		} else {
+		default:
 			pages, err = downloadMangaPillPages(ch.ID)
 		}
 		if err != nil {
