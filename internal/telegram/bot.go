@@ -55,8 +55,13 @@ type tgWikiAltEntry struct {
 }
 
 type tgPendingAction struct {
-	Kind  string // "chess_elo", "set_username", "join_room", "invite_user"
-	Extra string // gameType ("chess" or "xo") or return target
+	Kind  string // "chess_elo", "set_username", "join_room", "invite_user", "manga_query", "book_query"
+	Extra string // gameType, source, etc.
+}
+
+type tgConvertSession struct {
+	Data     []byte
+	Filename string
 }
 
 // Bot orchestrates Telegram Bot API updates with clickable inline buttons (zero emojis).
@@ -72,6 +77,8 @@ type Bot struct {
 	pendingAction map[int64]tgPendingAction
 	mangaSess     map[string]*tgMangaSession
 	novelSess     map[string]*tgNovelSession
+	sourceQueries map[string]string
+	convSess      map[string]tgConvertSession
 	mailSess      map[string]tgTempMailSession
 	packSess      map[int64]*tgStickerPackSession
 	wikiAlts      map[string]tgWikiAltEntry
@@ -90,6 +97,8 @@ func NewBot(token string) *Bot {
 		pendingAction: make(map[int64]tgPendingAction),
 		mangaSess:     make(map[string]*tgMangaSession),
 		novelSess:     make(map[string]*tgNovelSession),
+		sourceQueries: make(map[string]string),
+		convSess:      make(map[string]tgConvertSession),
 		mailSess:      make(map[string]tgTempMailSession),
 		packSess:      make(map[int64]*tgStickerPackSession),
 		wikiAlts:      make(map[string]tgWikiAltEntry),
@@ -131,12 +140,12 @@ func (b *Bot) RegisterCommands() {
 	cmds := []BotCommand{
 		{Command: "start", Description: "القائمة الرئيسية التفاعلية"},
 		{Command: "menu", Description: "عرض جميع الأقسام بالأزرار"},
-		{Command: "pin", Description: "بحث بينتريست والتطقيم بالأزرار"},
-		{Command: "match", Description: "تطقيم بروفايلات (2 إلى 5 أشخاص)"},
+		{Command: "pin", Description: "بحث بينتريست بالأزرار (صور وGIF وفيديو)"},
 		{Command: "dl", Description: "تحميل فيديو (يوتيوب / تيك توك / انستا)"},
 		{Command: "mp3", Description: "تحويل الفيديو إلى MP3"},
-		{Command: "manga", Description: "بحث وقراءة المانجا PDF"},
-		{Command: "book", Description: "بحث وتحميل الكتب والروايات PDF"},
+		{Command: "manga", Description: "اختيار مصدر وقراءة المانجا PDF"},
+		{Command: "book", Description: "اختيار مصدر وتحميل الكتب PDF"},
+		{Command: "convert", Description: "تحويل PDF / Word / PPTX / Canva / صور"},
 		{Command: "sticker", Description: "تحويل صورة/فيديو إلى ملصق"},
 		{Command: "circlesticker", Description: "صنع ملصق دائري احترافي"},
 		{Command: "nobgsticker", Description: "صنع ملصق شفاف بدون خلفية"},
@@ -940,6 +949,68 @@ func (b *Bot) handleCallback(cq *CallbackQuery) {
 		}
 		_ = b.Client.SendDocumentBytesWithMarkup(chatID, msgID, fname, pdfBytes, fmt.Sprintf("%s — الفصل %s", ms.Title, ms.Chapters[idx].Chapter), &InlineKeyboardMarkup{InlineKeyboard: [][]InlineKeyboardButton{navRow}})
 
+	case strings.HasPrefix(data, "manga:src:"):
+		parts := strings.Split(data, ":")
+		if len(parts) != 4 {
+			return
+		}
+		src := parts[2]
+		qSid := parts[3]
+		b.mu.RLock()
+		presetQ := b.sourceQueries[qSid]
+		b.mu.RUnlock()
+		if presetQ != "" {
+			b.executeMangaSearch(chatID, msgID, src, presetQ)
+			return
+		}
+		b.mu.Lock()
+		b.pendingAction[cq.From.ID] = tgPendingAction{Kind: "manga_query", Extra: src}
+		b.mu.Unlock()
+		editCurrent(fmt.Sprintf("<b>[ المصدر: %s ]</b>\n━━━━━━━━━━━━━━━━━━━━━━\nأرسل الآن اسم المانجا أو المانهوا للبحث فيه:", escHTML(src)), backToMenuKeyboard())
+
+	case strings.HasPrefix(data, "book:src:"):
+		parts := strings.Split(data, ":")
+		if len(parts) != 4 {
+			return
+		}
+		src := parts[2]
+		qSid := parts[3]
+		b.mu.RLock()
+		presetQ := b.sourceQueries[qSid]
+		b.mu.RUnlock()
+		if presetQ != "" {
+			b.executeBookSearch(chatID, msgID, src, presetQ)
+			return
+		}
+		b.mu.Lock()
+		b.pendingAction[cq.From.ID] = tgPendingAction{Kind: "book_query", Extra: src}
+		b.mu.Unlock()
+		editCurrent(fmt.Sprintf("<b>[ المصدر: %s ]</b>\n━━━━━━━━━━━━━━━━━━━━━━\nأرسل الآن اسم الكتاب أو الرواية للبحث فيه:", escHTML(src)), backToMenuKeyboard())
+
+	case strings.HasPrefix(data, "conv:to:"):
+		parts := strings.Split(data, ":")
+		if len(parts) != 4 {
+			return
+		}
+		cid := parts[2]
+		targetFmt := parts[3]
+		b.mu.RLock()
+		cs, ok := b.convSess[cid]
+		b.mu.RUnlock()
+		if !ok || len(cs.Data) == 0 {
+			_ = b.Client.SendMessage(chatID, msgID, "انتهت الجلسة، أعد إرسال الملف أو الرد بـ <code>.تحويل</code>", nil)
+			return
+		}
+		_ = b.Client.SendMessage(chatID, msgID, "جاري تحويل الملف، انتظر قليلاً...", nil)
+		outParts, err := commands.ConvertDocumentBytes(cs.Data, cs.Filename, targetFmt)
+		if err != nil {
+			_ = b.Client.SendMessage(chatID, msgID, escHTML(err.Error()), nil)
+			return
+		}
+		for _, p := range outParts {
+			_ = b.Client.SendDocumentBytes(chatID, msgID, p.Filename, p.Data, "تم التحويل: "+p.Filename)
+		}
+
 	case strings.HasPrefix(data, "novel:pick:"):
 		parts := strings.Split(data, ":")
 		if len(parts) != 4 {
@@ -953,12 +1024,23 @@ func (b *Bot) handleCallback(cq *CallbackQuery) {
 			_ = b.Client.SendMessage(chatID, msgID, "انتهت الجلسة، أعد البحث بـ /book.", nil)
 			return
 		}
-		pdfBytes, fname, err := commands.BuildNovelPDFBytes(ns.Results[idx])
-		if err != nil {
-			_ = b.Client.SendMessage(chatID, msgID, escHTML(err.Error()), nil)
+		_ = b.Client.SendMessage(chatID, msgID, "جاري تجهيز الكتاب (سيتم التقسيم تلقائياً إلى أجزاء 46MB إذا تجاوز الحد)...", nil)
+		fileParts, err := commands.BuildNovelPDFParts(ns.Results[idx])
+		if err != nil || len(fileParts) == 0 {
+			msgErr := "تعذر تحميل الكتاب."
+			if err != nil {
+				msgErr = err.Error()
+			}
+			_ = b.Client.SendMessage(chatID, msgID, escHTML(msgErr), nil)
 			return
 		}
-		_ = b.Client.SendDocumentBytes(chatID, msgID, fname, pdfBytes, ns.Results[idx].Title)
+		for i, fp := range fileParts {
+			capTxt := ns.Results[idx].Title
+			if len(fileParts) > 1 {
+				capTxt = fmt.Sprintf("%s — الجزء %d من %d", ns.Results[idx].Title, i+1, len(fileParts))
+			}
+			_ = b.Client.SendDocumentBytes(chatID, msgID, fp.Filename, fp.Data, capTxt)
+		}
 
 	case strings.HasPrefix(data, "tempmail:check:"):
 		mid := strings.TrimPrefix(data, "tempmail:check:")
@@ -994,15 +1076,6 @@ func (b *Bot) handleCallback(cq *CallbackQuery) {
 		}
 		b.sendWikiRichMessage(chatID, msgID, res)
 
-	case strings.HasPrefix(data, "pin:askmatch:"):
-		sid := strings.TrimPrefix(data, "pin:askmatch:")
-		sess, ok := b.getPinSession(sid)
-		if !ok {
-			_ = b.Client.SendMessage(chatID, msgID, "انتهت صلاحية الجلسة، أعد كتابة أمر البحث.", nil)
-			return
-		}
-		editCurrent(fmt.Sprintf("<b>[ التطقيم ]</b>\n━━━━━━━━━━━━━━━━━━━━━━\nالبحث: <code>%s</code>\nعدد التطقيمات: <code>%d</code>\n\nاختر عدد الأشخاص (من 2 إلى 5):", escHTML(sess.Query), sess.Count), pinMatchPeopleKeyboard(sid))
-
 	case strings.HasPrefix(data, "pin:back:"):
 		sid := strings.TrimPrefix(data, "pin:back:")
 		sess, ok := b.getPinSession(sid)
@@ -1010,19 +1083,6 @@ func (b *Bot) handleCallback(cq *CallbackQuery) {
 			return
 		}
 		editCurrent(fmt.Sprintf("<b>[ بينتريست ]</b>\n━━━━━━━━━━━━━━━━━━━━━━\nاختر نوع الصور لـ <code>%s</code>:", escHTML(sess.Query)), pinTypeKeyboard(sid))
-
-	case strings.HasPrefix(data, "pin:match:"):
-		parts := strings.Split(data, ":")
-		if len(parts) != 4 {
-			return
-		}
-		sess, ok := b.getPinSession(parts[2])
-		if !ok {
-			_ = b.Client.SendMessage(chatID, msgID, "انتهت صلاحية الجلسة، أعد البحث بـ /pin.", nil)
-			return
-		}
-		peopleCount, _ := strconv.Atoi(parts[3])
-		b.sendMatchingAlbums(chatID, msgID, sess.Query, peopleCount, sess.Count)
 
 	case strings.HasPrefix(data, "pin:cat:"):
 		parts := strings.Split(data, ":")
@@ -1101,6 +1161,12 @@ func (b *Bot) handleMessage(msg *Message) {
 				case "join_room":
 					b.joinOnlineRoom(chatID, msgID, msg.From.ID, msg.From.FirstName, rawText)
 					return
+				case "manga_query":
+					b.executeMangaSearch(chatID, msgID, pa.Extra, rawText)
+					return
+				case "book_query":
+					b.executeBookSearch(chatID, msgID, pa.Extra, rawText)
+					return
 				case "invite_user":
 					target, ok := globalPlayers.FindByUsername(rawText)
 					if !ok || target.ChatID == 0 {
@@ -1178,13 +1244,6 @@ func (b *Bot) handleMessage(msg *Message) {
 		sid := b.savePinSession(chatID, query, count)
 		_ = b.Client.SendMessage(chatID, msgID, fmt.Sprintf("<b>[ بينتريست ]</b>\n━━━━━━━━━━━━━━━━━━━━━━\nاختر نوع الصور لـ <code>%s</code> (العدد: %d):", escHTML(query), count), pinTypeKeyboard(sid))
 
-	case "/match", ".تطقيم":
-		q, peopleCount := pinterest.ParseMatchingQueryAndCount(arg)
-		if q == "" && arg == "" {
-			q = "anime"
-		}
-		b.sendMatchingAlbums(chatID, msgID, q, peopleCount, 1)
-
 	case "/foryou", ".فوريو":
 		pins := pinterest.ForYouPinterest("all")
 		b.sendPinSliceAsAlbum(chatID, msgID, pins, 4, "<b>[ مقترحات بينتريست ]</b>")
@@ -1221,63 +1280,50 @@ func (b *Bot) handleMessage(msg *Message) {
 		}
 		_ = b.Client.SendAudioBytes(chatID, msgID, "audio.mp3", mp3Bytes, "Audio")
 
-	// Section 02: Manga, Manhwa, Books, Novels
+	// Section 02: Manga, Manhwa, Books, Novels (with Source Picker)
 	case "/manga", "/manhwa", ".مانجا", ".مانهاوا", ".مانهوا":
-		if arg == "" {
-			_ = b.Client.SendMessage(chatID, msgID, "اكتب اسم المانجا أو المانهوا بعد الأمر، مثال:\n<code>/manga solo leveling</code>", nil)
-			return
+		sid := "none"
+		if arg != "" {
+			sid = strconv.FormatInt(time.Now().UnixNano(), 36)
+			b.mu.Lock()
+			b.sourceQueries[sid] = arg
+			b.mu.Unlock()
 		}
-		items, err := commands.SearchMangaListClean(arg)
-		if err != nil {
-			_ = b.Client.SendMessage(chatID, msgID, escHTML(err.Error()), nil)
-			return
-		}
-		sid := strconv.FormatInt(time.Now().UnixNano(), 36)
-		b.mu.Lock()
-		b.mangaSess[sid] = &tgMangaSession{Results: items}
-		b.mu.Unlock()
-		var rows [][]InlineKeyboardButton
-		for i, it := range items {
-			lbl := it.Title
-			if it.Year > 0 {
-				lbl = fmt.Sprintf("%s (%d)", lbl, it.Year)
-			}
-			rows = append(rows, []InlineKeyboardButton{{
-				Text:         lbl,
-				CallbackData: fmt.Sprintf("manga:pick:%s:%d", sid, i),
-			}})
-		}
-		_ = b.Client.SendMessage(chatID, msgID, fmt.Sprintf("<b>[ نتائج المانجا / المانهوا — %s ]</b>\n━━━━━━━━━━━━━━━━━━━━━━\nاختر العمل لعرض فصوله:", escHTML(arg)), &InlineKeyboardMarkup{InlineKeyboard: rows})
+		_ = b.Client.SendMessage(chatID, msgID, "<b>[ المانجا والمانهوا — اختر المصدر ]</b>\n━━━━━━━━━━━━━━━━━━━━━━\nاختر التطبيق أو المصدر الذي تريد البحث فيه:", mangaSourceKeyboard(sid))
 
 	case "/book", "/novel", ".كتاب", ".رواية":
-		if arg == "" {
-			_ = b.Client.SendMessage(chatID, msgID, "اكتب اسم الكتاب أو الرواية بعد الأمر، مثال:\n<code>/book أرض زيكولا</code>", nil)
+		sid := "none"
+		if arg != "" {
+			sid = strconv.FormatInt(time.Now().UnixNano(), 36)
+			b.mu.Lock()
+			b.sourceQueries[sid] = arg
+			b.mu.Unlock()
+		}
+		_ = b.Client.SendMessage(chatID, msgID, "<b>[ الكتب والروايات — اختر المصدر ]</b>\n━━━━━━━━━━━━━━━━━━━━━━\nاختر المصدر الذي تريد البحث فيه (يتم تقسيم الملفات الكبيرة تلقائياً):", bookSourceKeyboard(sid))
+
+	case "/convert", ".تحويل", ".محول":
+		data, fname, ok := b.extractDocumentOrPhotoBytes(msg)
+		if !ok {
+			_ = b.Client.SendMessage(chatID, msgID, escHTML(commands.FormatConverterHelpText()), nil)
 			return
 		}
-		items, err := commands.SearchNovelsListClean(arg)
+		if strings.TrimSpace(arg) == "" {
+			cid := strconv.FormatInt(time.Now().UnixNano(), 36)
+			b.mu.Lock()
+			b.convSess[cid] = tgConvertSession{Data: data, Filename: fname}
+			b.mu.Unlock()
+			_ = b.Client.SendMessage(chatID, msgID, fmt.Sprintf("<b>[ محول الملفات — %s ]</b>\n━━━━━━━━━━━━━━━━━━━━━━\nاختر الصيغة المطلوب التحويل إليها:", escHTML(fname)), converterTargetKeyboard(cid))
+			return
+		}
+		_ = b.Client.SendMessage(chatID, msgID, "جاري تحويل الملف، انتظر قليلاً...", nil)
+		outParts, err := commands.ConvertDocumentBytes(data, fname, arg)
 		if err != nil {
 			_ = b.Client.SendMessage(chatID, msgID, escHTML(err.Error()), nil)
 			return
 		}
-		sid := strconv.FormatInt(time.Now().UnixNano(), 36)
-		b.mu.Lock()
-		b.novelSess[sid] = &tgNovelSession{Results: items}
-		b.mu.Unlock()
-		var rows [][]InlineKeyboardButton
-		for i, it := range items {
-			lbl := it.Title
-			if it.Creator != "" && strings.ToLower(it.Creator) != "unknown" {
-				lbl = fmt.Sprintf("%s — %s", lbl, it.Creator)
-			}
-			if len([]rune(lbl)) > 55 {
-				lbl = string([]rune(lbl)[:55]) + "..."
-			}
-			rows = append(rows, []InlineKeyboardButton{{
-				Text:         lbl,
-				CallbackData: fmt.Sprintf("novel:pick:%s:%d", sid, i),
-			}})
+		for _, p := range outParts {
+			_ = b.Client.SendDocumentBytes(chatID, msgID, p.Filename, p.Data, "تم التحويل: "+p.Filename)
 		}
-		_ = b.Client.SendMessage(chatID, msgID, fmt.Sprintf("<b>[ الكتب والروايات PDF — %s ]</b>\n━━━━━━━━━━━━━━━━━━━━━━\nاختر الكتاب لتحميله:", escHTML(arg)), &InlineKeyboardMarkup{InlineKeyboard: rows})
 
 	// Section 03: Stickers, Packs, Effects, Fonts
 	case "/sticker", ".ملصق":
@@ -2024,7 +2070,7 @@ func (b *Bot) sendPinterestCategory(chatID, replyToID int64, query, aspect strin
 	var pins []pinterest.PinResult
 	switch aspect {
 	case "gif":
-		pins = pinterest.SearchTenorGifs(query, count)
+		pins = pinterest.SearchPinterestGifs(query, count)
 	case "video":
 		pins = pinterest.SearchPinterestMedia(query, ".mp4", count)
 	default:
@@ -2034,7 +2080,30 @@ func (b *Bot) sendPinterestCategory(chatID, replyToID int64, query, aspect strin
 		_ = b.Client.SendMessage(chatID, replyToID, "لم يتم العثور على نتائج مطابقة.", nil)
 		return
 	}
-	if aspect == "video" || aspect == "gif" {
+	if aspect == "gif" {
+		sent := 0
+		for _, p := range pins {
+			if sent >= count {
+				break
+			}
+			raw, err := pinterest.DownloadImage(p.URL)
+			if err != nil || len(raw) < 200 {
+				continue
+			}
+			fname := "pin.gif"
+			if strings.HasSuffix(strings.ToLower(p.URL), ".mp4") {
+				fname = "pin.mp4"
+			}
+			if b.Client.SendAnimationBytes(chatID, replyToID, fname, raw, "") == nil {
+				sent++
+			}
+		}
+		if sent == 0 {
+			_ = b.Client.SendMessage(chatID, replyToID, "تعذر تحميل صور GIF من بينتريست.", nil)
+		}
+		return
+	}
+	if aspect == "video" {
 		sent := 0
 		for _, p := range pins {
 			if sent >= count {
@@ -2124,6 +2193,80 @@ func (b *Bot) sendPinSliceAsAlbum(chatID, replyToID int64, pins []pinterest.PinR
 		return
 	}
 	_ = b.Client.SendMediaGroupBytes(chatID, replyToID, imgs, caption)
+}
+
+func (b *Bot) executeMangaSearch(chatID, replyToID int64, source, query string) {
+	items, err := commands.SearchMangaBySourceClean(source, query)
+	if err != nil {
+		_ = b.Client.SendMessage(chatID, replyToID, escHTML(err.Error()), nil)
+		return
+	}
+	sid := strconv.FormatInt(time.Now().UnixNano(), 36)
+	b.mu.Lock()
+	b.mangaSess[sid] = &tgMangaSession{Results: items}
+	b.mu.Unlock()
+	var rows [][]InlineKeyboardButton
+	for i, it := range items {
+		lbl := it.Title
+		if it.Status != "" {
+			lbl = fmt.Sprintf("%s [%s]", lbl, it.Status)
+		}
+		rows = append(rows, []InlineKeyboardButton{{
+			Text:         lbl,
+			CallbackData: fmt.Sprintf("manga:pick:%s:%d", sid, i),
+		}})
+	}
+	_ = b.Client.SendMessage(chatID, replyToID, fmt.Sprintf("<b>[ نتائج %s — %s ]</b>\n━━━━━━━━━━━━━━━━━━━━━━\nاختر العمل لعرض فصوله:", escHTML(source), escHTML(query)), &InlineKeyboardMarkup{InlineKeyboard: rows})
+}
+
+func (b *Bot) executeBookSearch(chatID, replyToID int64, source, query string) {
+	items, err := commands.SearchNovelsBySourceClean(source, query)
+	if err != nil {
+		_ = b.Client.SendMessage(chatID, replyToID, escHTML(err.Error()), nil)
+		return
+	}
+	sid := strconv.FormatInt(time.Now().UnixNano(), 36)
+	b.mu.Lock()
+	b.novelSess[sid] = &tgNovelSession{Results: items}
+	b.mu.Unlock()
+	var rows [][]InlineKeyboardButton
+	for i, it := range items {
+		lbl := it.Title
+		if it.Creator != "" && strings.ToLower(it.Creator) != "unknown" {
+			lbl = fmt.Sprintf("%s — %s", lbl, it.Creator)
+		}
+		if len([]rune(lbl)) > 55 {
+			lbl = string([]rune(lbl)[:55]) + "..."
+		}
+		rows = append(rows, []InlineKeyboardButton{{
+			Text:         lbl,
+			CallbackData: fmt.Sprintf("novel:pick:%s:%d", sid, i),
+		}})
+	}
+	_ = b.Client.SendMessage(chatID, replyToID, fmt.Sprintf("<b>[ الكتب والروايات (%s) — %s ]</b>\n━━━━━━━━━━━━━━━━━━━━━━\nاختر الكتاب لتحميله:", escHTML(source), escHTML(query)), &InlineKeyboardMarkup{InlineKeyboard: rows})
+}
+
+func (b *Bot) extractDocumentOrPhotoBytes(msg *Message) ([]byte, string, bool) {
+	target := msg
+	if target.Document == nil && len(target.Photo) == 0 && msg.ReplyToMessage != nil {
+		target = msg.ReplyToMessage
+	}
+	if target.Document != nil {
+		data, name, err := b.Client.DownloadFile(target.Document.FileID)
+		if name == "" {
+			name = "document.bin"
+		}
+		return data, name, err == nil && len(data) > 0
+	}
+	if len(target.Photo) > 0 {
+		best := target.Photo[len(target.Photo)-1]
+		data, name, err := b.Client.DownloadFile(best.FileID)
+		if name == "" {
+			name = "image.jpg"
+		}
+		return data, name, err == nil && len(data) > 0
+	}
+	return nil, "", false
 }
 
 func (b *Bot) extractPhotoBytes(msg *Message) ([]byte, string, bool) {

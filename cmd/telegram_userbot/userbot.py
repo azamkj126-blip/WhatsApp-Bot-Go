@@ -158,9 +158,12 @@ async def process_event(client: TelegramClient, event):
             buf = io.BytesIO()
             await client.download_media(target_msg, file=buf)
             raw = buf.getvalue()
-            if raw and len(raw) <= 20 * 1024 * 1024:
+            if raw and len(raw) <= 48 * 1024 * 1024:
                 media_b64 = base64.b64encode(raw).decode("ascii")
-                media_name = "media.bin"
+                fobj = getattr(target_msg, "file", None)
+                fname = getattr(fobj, "name", None) if fobj else None
+                fext = getattr(fobj, "ext", None) if fobj else None
+                media_name = fname or f"file{fext or '.bin'}"
 
     payload = {
         "text": text,

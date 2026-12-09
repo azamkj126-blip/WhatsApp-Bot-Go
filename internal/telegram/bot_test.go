@@ -49,13 +49,15 @@ func TestMenus_ZeroEmojis(t *testing.T) {
 		categoryMenuKeyboard("6"),
 		backToMenuKeyboard(),
 		pinTypeKeyboard("abc"),
-		pinMatchPeopleKeyboard("abc"),
 		akiQuestionKeyboard(false),
 		akiQuestionKeyboard(true),
 		xoModeKeyboard(),
 		chessModeKeyboard(),
 		onlineRoomMenuKeyboard("chess"),
 		onlineRoomMenuKeyboard("xo"),
+		mangaSourceKeyboard("s1"),
+		bookSourceKeyboard("s2"),
+		converterTargetKeyboard("c1"),
 		quranJuzKeyboard(1),
 		quranJuzKeyboard(2),
 	}
@@ -163,12 +165,8 @@ func TestDispatchUserbotCommand_ZeroEmojisAndPendingFlow(t *testing.T) {
 	}
 
 	respPin := DispatchUserbotCommand(DispatchRequest{Text: ".بينتريست anime 3", ChatID: "101"})
-	if !respPin.Handled || !strings.Contains(respPin.Items[0].Text, "Matching Icons") {
-		t.Fatalf("expected pin type menu, got %+v", respPin)
-	}
-	respMatchPrompt := DispatchUserbotCommand(DispatchRequest{Text: "4", ChatID: "101"})
-	if !respMatchPrompt.Handled || !strings.Contains(respMatchPrompt.Items[0].Text, "من 2 إلى 5") {
-		t.Fatalf("expected matching people prompt, got %+v", respMatchPrompt)
+	if !respPin.Handled || !strings.Contains(respPin.Items[0].Text, "GIF") || strings.Contains(respPin.Items[0].Text, "Matching") {
+		t.Fatalf("expected pin type menu without matching, got %+v", respPin)
 	}
 }
 

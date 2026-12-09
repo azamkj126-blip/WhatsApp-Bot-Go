@@ -18,6 +18,7 @@ import (
 	"net/url"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"regexp"
 	"runtime/debug"
 	"strconv"
@@ -1120,12 +1121,12 @@ var (
 	reWCChapter = regexp.MustCompile(`(?is)href="(/chapters/[A-Z0-9]+)"[^>]*>.*?<span[^>]*class=""[^>]*>([^<]+)</span>`)
 	reWCPageImg = regexp.MustCompile(`(?is)<img[^>]+src="(https?://[^"]+)"`)
 
-	reTXCard    = regexp.MustCompile(`(?is)<a[^>]+href="https://olympustaff\.com/series/([^"/\s]+)"[^>]*>.*?<img[^>]+src="([^"]+)"[^>]*alt="([^"]+)"`)
-	reTXPageImg = regexp.MustCompile(`(?is)src="(https://cdn\.olympustaff\.com/uploads/[^"]+)"`)
+	reTXCard    = regexp.MustCompile(`(?is)<a[^>]+href="https://(?:olympustaff|fareeqx)\.com/series/([^"/\s]+)"[^>]*>.*?<img[^>]+src="([^"]+)"[^>]*alt="([^"]+)"`)
+	reTXPageImg = regexp.MustCompile(`(?is)src="(https://cdn\.(?:olympustaff|fareeqx)\.com/uploads/[^"]+)"`)
 )
 
 func searchTeamX(query string) []MangaCandidate {
-	u := "https://olympustaff.com/ajax/search?keyword=" + url.QueryEscape(query)
+	u := "https://fareeqx.com/ajax/search?keyword=" + url.QueryEscape(query)
 	req, err := http.NewRequest("GET", u, nil)
 	if err != nil {
 		return nil
@@ -1357,13 +1358,110 @@ func SearchMangaListClean(query string) ([]MangaCandidate, error) {
 	return combined, nil
 }
 
+// SearchMangaBySourceClean searches only the user-selected manga source ("teamx", "weebcentral", "mangadex", "mangapill", "mangaslayer", "mangamello", or "all").
+func SearchMangaBySourceClean(source, query string) ([]MangaCandidate, error) {
+	switch strings.ToLower(strings.TrimSpace(source)) {
+	case "", "all":
+		return SearchMangaListClean(query)
+	case "teamx", "team-x":
+		res := searchTeamX(query)
+		if len(res) == 0 {
+			return nil, fmt.Errorf("لم يتم العثور على نتائج في Team-X (عربي) لـ: %s", query)
+		}
+		return res, nil
+	case "weebcentral", "wc":
+		res := searchWeebCentral(query)
+		if len(res) == 0 {
+			return nil, fmt.Errorf("لم يتم العثور على نتائج في WeebCentral لـ: %s", query)
+		}
+		return res, nil
+	case "mangadex", "dex":
+		res := searchMangaDex(query)
+		if len(res) == 0 {
+			return nil, fmt.Errorf("لم يتم العثور على نتائج في MangaDex لـ: %s", query)
+		}
+		return res, nil
+	case "mangapill", "pill":
+		res := searchMangaPill(query)
+		if len(res) == 0 {
+			return nil, fmt.Errorf("لم يتم العثور على نتائج في MangaPill لـ: %s", query)
+		}
+		return res, nil
+	case "mangaslayer", "slayer":
+		return searchMangaSlayer(query)
+	case "mangamello", "mello":
+		return searchMangaMello(query)
+	default:
+		return SearchMangaListClean(query)
+	}
+}
+
+func searchMangaSlayer(query string) ([]MangaCandidate, error) {
+	tok := strings.TrimSpace(os.Getenv("MANGA_SLAYER_TOKEN"))
+	if tok == "" {
+		return nil, fmt.Errorf("تطبيق Manga Slayer (api.mangaslayers.com) يتطلب تسجيل دخول وتوكن Bearer (MANGA_SLAYER_TOKEN) مأخوذ من جلسة التطبيق. يمكنك اختيار Team-X (عربي) للبحث مباشرة بدون توكن.")
+	}
+	payload, _ := json.Marshal(map[string]string{"title": query})
+	req, _ := http.NewRequest("POST", "https://api.mangaslayers.com/manga/search", bytes.NewReader(payload))
+	req.Header.Set("Content-Type", "application/json")
+	if !strings.HasPrefix(strings.ToLower(tok), "bearer ") {
+		tok = "Bearer " + tok
+	}
+	req.Header.Set("Authorization", tok)
+	req.Header.Set("User-Agent", "okhttp/4.12.0")
+	resp, err := mangaHTTP.Do(req)
+	if err != nil {
+		return nil, fmt.Errorf("تعذر الاتصال بخادم Manga Slayer: %v", err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode == 401 || resp.StatusCode == 403 {
+		return nil, fmt.Errorf("انتهت صلاحية توكن Manga Slayer (HTTP %d)، حدّث MANGA_SLAYER_TOKEN", resp.StatusCode)
+	}
+	var parsed struct {
+		Data []struct {
+			ID    interface{} `json:"id"`
+			Title string      `json:"manga_title"`
+			Name  string      `json:"title"`
+			Cover string      `json:"manga_cover_image_url"`
+		} `json:"data"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&parsed); err != nil {
+		return nil, fmt.Errorf("تعذر قراءة نتائج Manga Slayer")
+	}
+	var out []MangaCandidate
+	for _, it := range parsed.Data {
+		title := strings.TrimSpace(it.Title)
+		if title == "" {
+			title = strings.TrimSpace(it.Name)
+		}
+		if title == "" {
+			continue
+		}
+		out = append(out, MangaCandidate{
+			Source:   "mangaslayer",
+			ID:       fmt.Sprintf("%v", it.ID),
+			Title:    title,
+			Status:   "Manga Slayer (عربي)",
+			CoverURL: it.Cover,
+		})
+	}
+	if len(out) == 0 {
+		return nil, fmt.Errorf("لم يتم العثور على نتائج في Manga Slayer لـ: %s", query)
+	}
+	return out, nil
+}
+
+func searchMangaMello(query string) ([]MangaCandidate, error) {
+	return nil, fmt.Errorf("ملف mangamello.apk الموجود هو حزمة مثبت Aptoide (cm.aptoide.pt) وليس تطبيق MangaMello المستقل، لذا لا يحتوي على واجهة بحث مباشرة حتى يُثبّت التطبيق الفعلي ويُلتقط اتصاله. استخدم Team-X (عربي) أو WeebCentral حالياً.")
+}
+
 func fetchTeamXChapters(slug string) ([]MangaChapterCandidate, error) {
-	reCh := regexp.MustCompile(`href="https://olympustaff\.com/series/` + regexp.QuoteMeta(slug) + `/([0-9]+(?:\.[0-9]+)?)"`)
+	reCh := regexp.MustCompile(`href="https://(?:olympustaff|fareeqx)\.com/series/` + regexp.QuoteMeta(slug) + `/([0-9]+(?:\.[0-9]+)?)"`)
 	seen := make(map[string]bool)
 	var nums []string
 
 	for page := 1; page <= 15; page++ {
-		u := fmt.Sprintf("https://olympustaff.com/series/%s?page=%d", slug, page)
+		u := fmt.Sprintf("https://fareeqx.com/series/%s?page=%d", slug, page)
 		req, err := http.NewRequest("GET", u, nil)
 		if err != nil {
 			break
@@ -1406,7 +1504,7 @@ func fetchTeamXChapters(slug string) ([]MangaChapterCandidate, error) {
 	for _, ch := range nums {
 		out = append(out, MangaChapterCandidate{
 			Source:  "teamx",
-			ID:      fmt.Sprintf("https://olympustaff.com/series/%s/%s", slug, ch),
+			ID:      fmt.Sprintf("https://fareeqx.com/series/%s/%s", slug, ch),
 			Chapter: ch,
 			Title:   "الفصل " + ch,
 			Lang:    "ar",
@@ -1508,9 +1606,59 @@ func fetchMangaPillChapters(mangaPath string) ([]MangaChapterCandidate, error) {
 	return out, nil
 }
 
+func fetchMangaSlayerChapters(mangaID string) ([]MangaChapterCandidate, error) {
+	tok := strings.TrimSpace(os.Getenv("MANGA_SLAYER_TOKEN"))
+	if tok == "" {
+		return nil, fmt.Errorf("يتطلب Manga Slayer توكن MANGA_SLAYER_TOKEN")
+	}
+	if !strings.HasPrefix(strings.ToLower(tok), "bearer ") {
+		tok = "Bearer " + tok
+	}
+	u := fmt.Sprintf("https://api.mangaslayers.com/manga/%s/chapter", url.PathEscape(mangaID))
+	req, _ := http.NewRequest("GET", u, nil)
+	req.Header.Set("Authorization", tok)
+	req.Header.Set("User-Agent", "okhttp/4.12.0")
+	resp, err := mangaHTTP.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	var parsed struct {
+		Data []struct {
+			ID      interface{} `json:"id"`
+			Number  interface{} `json:"chapter_number"`
+			Chapter interface{} `json:"chapter"`
+			Title   string      `json:"chapter_name"`
+		} `json:"data"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&parsed); err != nil {
+		return nil, err
+	}
+	var out []MangaChapterCandidate
+	for _, c := range parsed.Data {
+		num := fmt.Sprintf("%v", c.Number)
+		if num == "<nil>" || num == "" {
+			num = fmt.Sprintf("%v", c.Chapter)
+		}
+		out = append(out, MangaChapterCandidate{
+			Source:  "mangaslayer",
+			ID:      fmt.Sprintf("%v", c.ID),
+			Chapter: num,
+			Title:   c.Title,
+			Lang:    "ar",
+		})
+	}
+	if len(out) == 0 {
+		return nil, fmt.Errorf("لا توجد فصول متاحة في Manga Slayer")
+	}
+	return out, nil
+}
+
 // FetchMangaChaptersClean fetches all available chapters for a MangaCandidate (raising limit to 4000 and auto-merging Team-X/WeebCentral/MangaPill).
 func FetchMangaChaptersClean(cand MangaCandidate) ([]MangaChapterCandidate, error) {
 	switch cand.Source {
+	case "mangaslayer":
+		return fetchMangaSlayerChapters(cand.ID)
 	case "teamx":
 		return fetchTeamXChapters(cand.ID)
 	case "weebcentral":
@@ -1754,10 +1902,47 @@ func downloadTeamXPages(chURL string) ([][]byte, error) {
 	for _, m := range matches {
 		urls = append(urls, m[1])
 	}
-	return downloadImageURLs(urls, "https://olympustaff.com/")
+	return downloadImageURLs(urls, "https://fareeqx.com/")
 }
 
-// BuildMangaChapterPDFBytes downloads chapter pages from Team-X, WeebCentral, MangaPill, or MangaDex and builds a PDF document.
+func downloadMangaSlayerPages(chID string) ([][]byte, error) {
+	tok := strings.TrimSpace(os.Getenv("MANGA_SLAYER_TOKEN"))
+	if tok == "" {
+		return nil, fmt.Errorf("يتطلب Manga Slayer توكن MANGA_SLAYER_TOKEN")
+	}
+	if !strings.HasPrefix(strings.ToLower(tok), "bearer ") {
+		tok = "Bearer " + tok
+	}
+	u := fmt.Sprintf("https://api.mangaslayers.com/chapter/%s/pages", url.PathEscape(chID))
+	req, _ := http.NewRequest("GET", u, nil)
+	req.Header.Set("Authorization", tok)
+	req.Header.Set("User-Agent", "okhttp/4.12.0")
+	resp, err := mangaHTTP.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	var parsed struct {
+		Data []struct {
+			URL string `json:"page_image_url"`
+		} `json:"data"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&parsed); err != nil {
+		return nil, err
+	}
+	var urls []string
+	for _, p := range parsed.Data {
+		if strings.HasPrefix(p.URL, "http") {
+			urls = append(urls, p.URL)
+		}
+	}
+	if len(urls) == 0 {
+		return nil, fmt.Errorf("لم يتم العثور على صور الفصل في Manga Slayer")
+	}
+	return downloadImageURLs(urls, "https://api.mangaslayers.com/")
+}
+
+// BuildMangaChapterPDFBytes downloads chapter pages from Team-X, Manga Slayer, WeebCentral, MangaPill, or MangaDex and builds a PDF document.
 func BuildMangaChapterPDFBytes(mangaTitle string, ch MangaChapterCandidate) ([]byte, string, error) {
 	defer debug.FreeOSMemory()
 	safe := strings.ReplaceAll(mangaTitle, "/", "-")
@@ -1765,10 +1950,12 @@ func BuildMangaChapterPDFBytes(mangaTitle string, ch MangaChapterCandidate) ([]b
 		safe = "Manga"
 	}
 
-	if ch.Source == "teamx" || ch.Source == "weebcentral" || ch.Source == "mangapill" {
+	if ch.Source == "teamx" || ch.Source == "weebcentral" || ch.Source == "mangapill" || ch.Source == "mangaslayer" {
 		var pages [][]byte
 		var err error
 		switch ch.Source {
+		case "mangaslayer":
+			pages, err = downloadMangaSlayerPages(ch.ID)
 		case "teamx":
 			pages, err = downloadTeamXPages(ch.ID)
 		case "weebcentral":
@@ -1828,24 +2015,100 @@ type NovelCandidate struct {
 
 // SearchNovelsListClean searches Archive.org for downloadable PDF books/novels.
 func SearchNovelsListClean(query string) ([]NovelCandidate, error) {
-	items, err := searchArchiveBooks(query)
-	if err != nil || len(items) == 0 {
-		return nil, fmt.Errorf("لم يتم العثور على كتب أو روايات PDF بهذا الاسم")
+	return SearchNovelsBySourceClean("all", query)
+}
+
+func searchOpenLibraryBooks(query string) []NovelCandidate {
+	u := "https://openlibrary.org/search.json?q=" + url.QueryEscape(query) + "&fields=title,author_name,ia&limit=15"
+	resp, err := novelHTTP.Get(u)
+	if err != nil {
+		return nil
+	}
+	defer resp.Body.Close()
+	var parsed struct {
+		Docs []struct {
+			Title  string   `json:"title"`
+			Author []string `json:"author_name"`
+			IA     []string `json:"ia"`
+		} `json:"docs"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&parsed); err != nil {
+		return nil
 	}
 	var out []NovelCandidate
-	for _, it := range items {
-		out = append(out, NovelCandidate{Identifier: it.Identifier, Title: it.Title, Creator: it.Creator})
+	for _, d := range parsed.Docs {
+		if len(d.IA) == 0 || d.Title == "" {
+			continue
+		}
+		creator := "OpenLibrary"
+		if len(d.Author) > 0 {
+			creator = d.Author[0]
+		}
+		out = append(out, NovelCandidate{
+			Identifier: d.IA[0],
+			Title:      d.Title,
+			Creator:    creator,
+		})
+		if len(out) >= 10 {
+			break
+		}
+	}
+	return out
+}
+
+// SearchNovelsBySourceClean searches books/novels from the selected source ("archive", "openlibrary", or "all").
+func SearchNovelsBySourceClean(source, query string) ([]NovelCandidate, error) {
+	src := strings.ToLower(strings.TrimSpace(source))
+	var out []NovelCandidate
+	if src == "openlibrary" {
+		out = searchOpenLibraryBooks(query)
+		if len(out) == 0 {
+			return nil, fmt.Errorf("لم يتم العثور على كتب PDF في OpenLibrary لـ: %s", query)
+		}
+		return out, nil
+	}
+	if src == "archive" {
+		items, err := searchArchiveBooks(query)
+		if err != nil || len(items) == 0 {
+			return nil, fmt.Errorf("لم يتم العثور على كتب PDF في Archive.org لـ: %s", query)
+		}
+		for _, it := range items {
+			out = append(out, NovelCandidate{Identifier: it.Identifier, Title: it.Title, Creator: it.Creator})
+		}
+		return out, nil
+	}
+
+	// "all"
+	if items, err := searchArchiveBooks(query); err == nil {
+		for _, it := range items {
+			out = append(out, NovelCandidate{Identifier: it.Identifier, Title: it.Title, Creator: it.Creator})
+		}
+	}
+	if len(out) < 5 {
+		seen := make(map[string]bool)
+		for _, x := range out {
+			seen[x.Identifier] = true
+		}
+		for _, ol := range searchOpenLibraryBooks(query) {
+			if !seen[ol.Identifier] {
+				seen[ol.Identifier] = true
+				out = append(out, ol)
+			}
+		}
+	}
+	if len(out) == 0 {
+		return nil, fmt.Errorf("لم يتم العثور على كتب أو روايات PDF بهذا الاسم")
 	}
 	return out, nil
 }
 
-// BuildNovelPDFBytes downloads a PDF book/novel up to 48MB from Archive.org.
-func BuildNovelPDFBytes(item NovelCandidate) ([]byte, string, error) {
+// BuildNovelPDFParts downloads a PDF book/novel from Archive.org and automatically splits files > 46MB into readable <=46MB PDF parts.
+func BuildNovelPDFParts(item NovelCandidate) ([]ConvertedFilePart, error) {
 	defer debug.FreeOSMemory()
 	metaURL := fmt.Sprintf("https://archive.org/metadata/%s/files", url.PathEscape(item.Identifier))
 	resp, err := novelHTTP.Get(metaURL)
 	if err != nil {
-		return nil, "", fmt.Errorf("تعذر جلب ملفات الكتاب")
+		return nil, fmt.Errorf("تعذر جلب ملفات الكتاب")
 	}
 	defer resp.Body.Close()
 
@@ -1857,9 +2120,9 @@ func BuildNovelPDFBytes(item NovelCandidate) ([]byte, string, error) {
 		} `json:"result"`
 	}
 	if err := json.NewDecoder(resp.Body).Decode(&meta); err != nil {
-		return nil, "", err
+		return nil, err
 	}
-	const maxBytes = int64(48 * 1024 * 1024)
+	const maxDownloadBytes = int64(500 * 1024 * 1024)
 	var bestName string
 	var bestScore int
 	for _, f := range meta.Result {
@@ -1867,7 +2130,7 @@ func BuildNovelPDFBytes(item NovelCandidate) ([]byte, string, error) {
 			continue
 		}
 		sz, _ := strconv.ParseInt(f.Size, 10, 64)
-		if sz > maxBytes {
+		if sz > maxDownloadBytes {
 			continue
 		}
 		score := 1
@@ -1877,36 +2140,76 @@ func BuildNovelPDFBytes(item NovelCandidate) ([]byte, string, error) {
 		if !strings.HasSuffix(strings.ToLower(f.Name), "_text.pdf") && !strings.HasSuffix(strings.ToLower(f.Name), "_bw.pdf") {
 			score += 5
 		}
+		// Prefer files <= 46MB slightly when equal quality, otherwise take the best PDF and split cleanly
+		if sz > 0 && sz <= telegramMaxFileSz {
+			score += 2
+		}
 		if score > bestScore {
 			bestScore = score
 			bestName = f.Name
 		}
 	}
 	if bestName == "" {
-		return nil, "", fmt.Errorf("حجم الكتاب يتجاوز الحد المسموح (48MB) أو غير متوفر بصيغة PDF")
+		return nil, fmt.Errorf("الكتاب غير متوفر بصيغة PDF")
 	}
 	segs := strings.Split(bestName, "/")
 	for i, s := range segs {
 		segs[i] = url.PathEscape(s)
 	}
 	dlURL := fmt.Sprintf("https://archive.org/download/%s/%s", url.PathEscape(item.Identifier), strings.Join(segs, "/"))
-	dlResp, err := novelHTTP.Get(dlURL)
+	dlClient := &http.Client{Timeout: 8 * time.Minute}
+	dlResp, err := dlClient.Get(dlURL)
 	if err != nil || dlResp.StatusCode != 200 {
 		if dlResp != nil {
 			dlResp.Body.Close()
 		}
-		return nil, "", fmt.Errorf("فشل تحميل ملف الـ PDF")
+		return nil, fmt.Errorf("فشل تحميل ملف الـ PDF")
 	}
 	defer dlResp.Body.Close()
-	pdfData, err := io.ReadAll(io.LimitReader(dlResp.Body, maxBytes+1))
-	if err != nil || int64(len(pdfData)) > maxBytes || len(pdfData) == 0 {
-		return nil, "", fmt.Errorf("فشل تحميل الملف أو تجاوز 48MB")
+
+	workDir, err := makeTempWorkDir("novel")
+	if err != nil {
+		return nil, err
 	}
+	defer os.RemoveAll(workDir)
+
+	tmpPDF := filepath.Join(workDir, "book.pdf")
+	outFile, err := os.Create(tmpPDF)
+	if err != nil {
+		return nil, err
+	}
+	written, copyErr := io.Copy(outFile, io.LimitReader(dlResp.Body, maxDownloadBytes+1))
+	outFile.Close()
+	if copyErr != nil || written == 0 || written > maxDownloadBytes {
+		return nil, fmt.Errorf("فشل حفظ ملف الكتاب أو حجمه يتجاوز 500MB")
+	}
+
 	safe := strings.ReplaceAll(item.Title, "/", "-")
-	if len([]rune(safe)) > 60 {
-		safe = string([]rune(safe)[:60])
+	if len([]rune(safe)) > 55 {
+		safe = string([]rune(safe)[:55])
 	}
-	return pdfData, safe + ".pdf", nil
+	if safe == "" {
+		safe = "Book"
+	}
+
+	if written <= telegramMaxFileSz {
+		b, err := os.ReadFile(tmpPDF)
+		if err != nil {
+			return nil, err
+		}
+		return []ConvertedFilePart{{Data: b, Filename: safe + ".pdf", Mimetype: "application/pdf"}}, nil
+	}
+
+	return SplitPDFFileUnderLimit(tmpPDF, safe, telegramMaxFileSz)
+}
+
+// BuildNovelPDFBytes downloads the first readable part of a PDF book/novel.
+func BuildNovelPDFBytes(item NovelCandidate) ([]byte, string, error) {
+	parts, err := BuildNovelPDFParts(item)
+	if err != nil || len(parts) == 0 {
+		return nil, "", err
+	}
+	return parts[0].Data, parts[0].Filename, nil
 }
 
 // AkiCleanState tracks an Akinator session for Telegram / Userbot.

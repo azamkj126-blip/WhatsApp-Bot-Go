@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"io"
 	"net/http"
 	"net/url"
 	"runtime/debug"
@@ -25,6 +24,9 @@ type novelItem struct {
 }
 
 type novelSession struct {
+	Step         int    // 0: pick source, 1: type query, 2: pick book
+	Source       string // "archive", "openlibrary", "all"
+	PendingQuery string
 	Results      []novelItem
 	LastActivity time.Time
 }
@@ -101,33 +103,51 @@ func searchArchiveBooks(query string) ([]novelItem, error) {
 
 func HandleNovelCommand(ctx *BotContext) {
 	parts := strings.Fields(ctx.Text)
-	if len(parts) < 2 {
-		sendMessage(ctx, "اكتب اسم الرواية أو الكتاب بعد الأمر.\nمثال: `.رواية أرض زيكولا` أو `.رواية Harry Potter`")
-		return
+	pendingQuery := ""
+	if len(parts) >= 2 {
+		pendingQuery = strings.TrimSpace(strings.Join(parts[1:], " "))
 	}
-	query := strings.TrimSpace(strings.Join(parts[1:], " "))
 
+	sessKey := ctx.ChatID.String() + "_" + ctx.Sender.User
+	novelMu.Lock()
+	novelSessions[sessKey] = &novelSession{
+		Step:         0,
+		PendingQuery: pendingQuery,
+		LastActivity: time.Now(),
+	}
+	novelMu.Unlock()
+
+	sendMessage(ctx, "*[ الكتب والروايات — اختر المصدر ]*\n\n1. Archive.org (كتب عربية وعالمية PDF)\n2. OpenLibrary (مكتبة أوبن لايبراري)\n3. الكل (بحث شامل)\n\nأرسل رقم المصدر (1 أو 2 أو 3):")
+}
+
+func runWhatsAppNovelSearch(ctx *BotContext, sessKey, source, query string) {
 	go func() {
-		items, err := searchArchiveBooks(query)
-		if err != nil || len(items) == 0 {
-			sendMessage(ctx, "ما لقيت روايات أو كتب PDF بهذا الاسم.")
+		found, err := SearchNovelsBySourceClean(source, query)
+		if err != nil || len(found) == 0 {
+			msg := "ما لقيت روايات أو كتب PDF بهذا الاسم."
+			if err != nil {
+				msg = err.Error()
+			}
+			sendMessage(ctx, msg)
 			return
 		}
-
+		var items []novelItem
 		var sb strings.Builder
 		sb.WriteString("*نتائج الروايات والكتب (PDF):*\n\n")
-		for i, it := range items {
+		for i, it := range found {
+			items = append(items, novelItem{Identifier: it.Identifier, Title: it.Title, Creator: it.Creator})
 			if it.Creator != "" && strings.ToLower(it.Creator) != "unknown" {
 				sb.WriteString(fmt.Sprintf("%d. *%s* — %s\n", i+1, it.Title, it.Creator))
 			} else {
 				sb.WriteString(fmt.Sprintf("%d. *%s*\n", i+1, it.Title))
 			}
 		}
-		sb.WriteString("\nاكتب رقم الرواية لتحميلها PDF (مثال: `1` أو `.رقم 1`)")
+		sb.WriteString("\nاكتب رقم الكتاب لتحميله PDF (مثال: `1` أو `.رقم 1`)")
 
-		sessKey := ctx.ChatID.String() + "_" + ctx.Sender.User
 		novelMu.Lock()
 		novelSessions[sessKey] = &novelSession{
+			Step:         2,
+			Source:       source,
 			Results:      items,
 			LastActivity: time.Now(),
 		}
@@ -164,6 +184,37 @@ func HandleNovelSession(ctx *BotContext) bool {
 		return true
 	}
 
+	if sess.Step == 0 {
+		srcMap := map[string]string{"1": "archive", "2": "openlibrary", "3": "all"}
+		clean := strings.TrimSpace(strings.TrimPrefix(lower, "."))
+		src, ok := srcMap[clean]
+		if !ok {
+			return false
+		}
+		novelMu.Lock()
+		sess.Source = src
+		sess.LastActivity = time.Now()
+		pq := sess.PendingQuery
+		if pq == "" {
+			sess.Step = 1
+		}
+		novelMu.Unlock()
+		if pq != "" {
+			runWhatsAppNovelSearch(ctx, sessKey, src, pq)
+		} else {
+			sendMessage(ctx, "أرسل الآن اسم الكتاب أو الرواية للبحث:")
+		}
+		return true
+	}
+
+	if sess.Step == 1 {
+		if strings.HasPrefix(text, ".") || strings.HasPrefix(text, "/") {
+			return false
+		}
+		runWhatsAppNovelSearch(ctx, sessKey, sess.Source, text)
+		return true
+	}
+
 	numStr := strings.TrimPrefix(lower, ".رقم")
 	numStr = strings.TrimPrefix(strings.TrimSpace(numStr), ".")
 	num, err := strconv.Atoi(strings.TrimSpace(numStr))
@@ -178,109 +229,46 @@ func HandleNovelSession(ctx *BotContext) bool {
 
 func downloadAndSendNovelPDF(ctx *BotContext, item novelItem) {
 	defer debug.FreeOSMemory()
-
-	metaURL := fmt.Sprintf("https://archive.org/metadata/%s/files", url.PathEscape(item.Identifier))
-	resp, err := novelHTTP.Get(metaURL)
-	if err != nil {
-		sendMessage(ctx, "تعذر جلب ملفات الرواية.")
-		return
-	}
-	defer resp.Body.Close()
-
-	var meta struct {
-		Result []struct {
-			Name   string `json:"name"`
-			Size   string `json:"size"`
-			Source string `json:"source"`
-		} `json:"result"`
-	}
-	if err := json.NewDecoder(resp.Body).Decode(&meta); err != nil {
-		sendMessage(ctx, "فشل قراءة بيانات ملف الرواية.")
-		return
-	}
-
-	const maxBytes = int64(48 * 1024 * 1024)
-	var bestName string
-	var bestScore int
-	for _, f := range meta.Result {
-		if !strings.HasSuffix(strings.ToLower(f.Name), ".pdf") {
-			continue
-		}
-		sz, _ := strconv.ParseInt(f.Size, 10, 64)
-		if sz > maxBytes {
-			continue
-		}
-		score := 1
-		if f.Source == "original" {
-			score += 10
-		}
-		if !strings.HasSuffix(strings.ToLower(f.Name), "_text.pdf") && !strings.HasSuffix(strings.ToLower(f.Name), "_bw.pdf") {
-			score += 5
-		}
-		if score > bestScore {
-			bestScore = score
-			bestName = f.Name
-		}
-	}
-
-	if bestName == "" {
-		sendMessage(ctx, "ملف هذه الرواية غير متوفر بصيغة PDF بحجم مناسب للواتساب (أكبر من 48MB). جرّب نتيجة أخرى.")
-		return
-	}
-
-	// Encode path segments safely
-	segments := strings.Split(bestName, "/")
-	for i, s := range segments {
-		segments[i] = url.PathEscape(s)
-	}
-	dlURL := fmt.Sprintf("https://archive.org/download/%s/%s", url.PathEscape(item.Identifier), strings.Join(segments, "/"))
-
-	dlResp, err := novelHTTP.Get(dlURL)
-	if err != nil || dlResp.StatusCode != 200 {
-		if dlResp != nil {
-			dlResp.Body.Close()
-		}
-		sendMessage(ctx, "فشل تحميل ملف الـ PDF.")
-		return
-	}
-	defer dlResp.Body.Close()
-
-	pdfData, err := io.ReadAll(io.LimitReader(dlResp.Body, maxBytes+1))
-	if err != nil || int64(len(pdfData)) > maxBytes || len(pdfData) == 0 {
-		sendMessage(ctx, "حجم ملف الرواية يتجاوز الحد المسموح للواتساب (48MB).")
-		return
-	}
-
-	up, err := ctx.Client.Upload(context.Background(), pdfData, whatsmeow.MediaDocument)
-	if err != nil {
-		sendMessage(ctx, "فشل رفع الرواية للواتساب.")
-		return
-	}
-
-	safeTitle := strings.ReplaceAll(item.Title, "/", "-")
-	if len(safeTitle) > 80 {
-		safeTitle = safeTitle[:80]
-	}
-	fileName := safeTitle + ".pdf"
-
-	docMsg := &waProto.DocumentMessage{
-		URL:           proto.String(up.URL),
-		DirectPath:    proto.String(up.DirectPath),
-		MediaKey:      up.MediaKey,
-		Mimetype:      proto.String("application/pdf"),
-		FileEncSHA256: up.FileEncSHA256,
-		FileSHA256:    up.FileSHA256,
-		FileLength:    proto.Uint64(uint64(len(pdfData))),
-		Title:         proto.String(fileName),
-		FileName:      proto.String(fileName),
-		ContextInfo: &waProto.ContextInfo{
-			StanzaID:      proto.String(ctx.Event.Info.ID),
-			Participant:   proto.String(ctx.Event.Info.Sender.String()),
-			QuotedMessage: ctx.Event.Message,
-		},
-	}
-
-	ctx.Client.SendMessage(context.Background(), ctx.ChatID, &waProto.Message{
-		DocumentMessage: docMsg,
+	parts, err := BuildNovelPDFParts(NovelCandidate{
+		Identifier: item.Identifier,
+		Title:      item.Title,
+		Creator:    item.Creator,
 	})
+	if err != nil || len(parts) == 0 {
+		if err != nil {
+			sendMessage(ctx, err.Error())
+		} else {
+			sendMessage(ctx, "تعذر تحميل ملف الكتاب.")
+		}
+		return
+	}
+	if len(parts) > 1 {
+		sendMessage(ctx, fmt.Sprintf("حجم الكتاب يتجاوز الحد، تم تقسيمه تلقائياً إلى %d أجزاء PDF.", len(parts)))
+	}
+	for _, part := range parts {
+		up, err := ctx.Client.Upload(context.Background(), part.Data, whatsmeow.MediaDocument)
+		if err != nil {
+			sendMessage(ctx, "فشل رفع جزء من الكتاب للواتساب.")
+			return
+		}
+		docMsg := &waProto.DocumentMessage{
+			URL:           proto.String(up.URL),
+			DirectPath:    proto.String(up.DirectPath),
+			MediaKey:      up.MediaKey,
+			Mimetype:      proto.String("application/pdf"),
+			FileEncSHA256: up.FileEncSHA256,
+			FileSHA256:    up.FileSHA256,
+			FileLength:    proto.Uint64(uint64(len(part.Data))),
+			Title:         proto.String(part.Filename),
+			FileName:      proto.String(part.Filename),
+			ContextInfo: &waProto.ContextInfo{
+				StanzaID:      proto.String(ctx.Event.Info.ID),
+				Participant:   proto.String(ctx.Event.Info.Sender.String()),
+				QuotedMessage: ctx.Event.Message,
+			},
+		}
+		ctx.Client.SendMessage(context.Background(), ctx.ChatID, &waProto.Message{
+			DocumentMessage: docMsg,
+		})
+	}
 }

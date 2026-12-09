@@ -85,15 +85,14 @@ func categoryMenuText(cat string) string {
 ━━━━━━━━━━━━━━━━━━━━━━
 • <code>.تحميل</code> / <code>/dl</code> [رابط أو اسم] — تحميل فيديو (يوتيوب / تيك توك / انستا)
 • <code>.mp3</code> / <code>/mp3</code> — تحويل فيديو إلى ملف صوتي MP3 (بالرد)
-• <code>.بينتريست</code> / <code>/pin</code> [بحث] [العدد] — بحث تفاعلي بالأزرار (Icons / Banner / Wallpaper / Matching تطقيم 2-5 / GIF / Video)
-• <code>.تطقيم</code> / <code>/match</code> [بحث] [2-5] — تطقيمات مباشرة في ألبوم واحد
+• <code>.بينتريست</code> / <code>/pin</code> [بحث] [العدد] — بحث تفاعلي بالأزرار (Icons / Banner / Wallpaper / GIF / Video)
 ━━━━━━━━━━━━━━━━━━━━━━`
 	case "2":
 		return `<b>[ 02 ] المانجا والكتب والروايات</b>
 ━━━━━━━━━━━━━━━━━━━━━━
-• <code>.مانجا</code> / <code>/manga</code> [اسم] — بحث وقراءة الفصول PDF بالأزرار
+• <code>.مانجا</code> / <code>/manga</code> [اسم] — اختيار المصدر أولاً ثم البحث وقراءة الفصول PDF
 • <code>.مانهوا</code> / <code>/manhwa</code> [اسم] — بحث وقراءة المانهوا PDF
-• <code>.كتاب</code> / <code>/book</code> [اسم] — البحث وتحميل الكتب PDF
+• <code>.كتاب</code> / <code>/book</code> [اسم] — اختيار المصدر وتحميل الكتب PDF (مع تقسيم الكتب الكبيرة فوق 48MB تلقائياً)
 • <code>.رواية</code> / <code>/novel</code> [اسم] — البحث وتحميل الروايات PDF
 ━━━━━━━━━━━━━━━━━━━━━━`
 	case "3":
@@ -140,8 +139,9 @@ func categoryMenuText(cat string) string {
 • <code>.مواعيد صلاة</code> / <code>/prayer</code> [مدينة] — مواقيت الصلاة
 ━━━━━━━━━━━━━━━━━━━━━━`
 	case "7":
-		return `<b>[ 07 ] الأدوات المميزة</b>
+		return `<b>[ 07 ] الأدوات المميزة وتحويل الملفات</b>
 ━━━━━━━━━━━━━━━━━━━━━━
+• <code>.تحويل</code> / <code>/convert</code> [صيغة] — تحويل شامل بين PDF و Word و PowerPoint و Excel و Canva والصور (بالرد على الملف)
 • <code>.ويكيبيديا</code> / <code>/wiki</code> [موضوع] — ملخص موسوعي مفصل مع صورة عالية الدقة وأزرار المقالات المشابهة
 • <code>.طقس</code> / <code>/weather</code> [مدينة] — حالة الطقس والحرارة والرياح والرطوبة
 • <code>.ايميل</code> / <code>/tempmail</code> — إنشاء بريد إلكتروني مؤقت مع زر تحديث صندوق الوارد وقراءة رسائل التفعيل
@@ -160,7 +160,6 @@ func pinTypeKeyboard(sessionID string) *InlineKeyboardMarkup {
 				{Text: "Wallpaper", CallbackData: "pin:cat:" + sessionID + ":wallpaper"},
 			},
 			{
-				{Text: "Matching (تطقيم)", CallbackData: "pin:askmatch:" + sessionID},
 				{Text: "GIF", CallbackData: "pin:cat:" + sessionID + ":gif"},
 				{Text: "Video", CallbackData: "pin:cat:" + sessionID + ":video"},
 			},
@@ -168,19 +167,65 @@ func pinTypeKeyboard(sessionID string) *InlineKeyboardMarkup {
 	}
 }
 
-func pinMatchPeopleKeyboard(sessionID string) *InlineKeyboardMarkup {
+func mangaSourceKeyboard(sid string) *InlineKeyboardMarkup {
+	if sid == "" {
+		sid = "none"
+	}
 	return &InlineKeyboardMarkup{
 		InlineKeyboard: [][]InlineKeyboardButton{
 			{
-				{Text: "2 أشخاص", CallbackData: "pin:match:" + sessionID + ":2"},
-				{Text: "3 أشخاص", CallbackData: "pin:match:" + sessionID + ":3"},
+				{Text: "Team-X (عربي)", CallbackData: "manga:src:teamx:" + sid},
+				{Text: "WeebCentral (EN)", CallbackData: "manga:src:weebcentral:" + sid},
 			},
 			{
-				{Text: "4 أشخاص", CallbackData: "pin:match:" + sessionID + ":4"},
-				{Text: "5 أشخاص", CallbackData: "pin:match:" + sessionID + ":5"},
+				{Text: "MangaDex", CallbackData: "manga:src:mangadex:" + sid},
+				{Text: "MangaPill", CallbackData: "manga:src:mangapill:" + sid},
 			},
 			{
-				{Text: "رجوع للأنواع", CallbackData: "pin:back:" + sessionID},
+				{Text: "Manga Slayer", CallbackData: "manga:src:mangaslayer:" + sid},
+				{Text: "Manga Mello", CallbackData: "manga:src:mangamello:" + sid},
+			},
+			{
+				{Text: "بحث شامل (كل المصادر)", CallbackData: "manga:src:all:" + sid},
+				{Text: "رجوع للقائمة", CallbackData: "menu:home"},
+			},
+		},
+	}
+}
+
+func bookSourceKeyboard(sid string) *InlineKeyboardMarkup {
+	if sid == "" {
+		sid = "none"
+	}
+	return &InlineKeyboardMarkup{
+		InlineKeyboard: [][]InlineKeyboardButton{
+			{
+				{Text: "Archive.org (PDF)", CallbackData: "book:src:archive:" + sid},
+				{Text: "OpenLibrary", CallbackData: "book:src:openlibrary:" + sid},
+			},
+			{
+				{Text: "الكل (بحث شامل)", CallbackData: "book:src:all:" + sid},
+				{Text: "رجوع للقائمة", CallbackData: "menu:home"},
+			},
+		},
+	}
+}
+
+func converterTargetKeyboard(cid string) *InlineKeyboardMarkup {
+	return &InlineKeyboardMarkup{
+		InlineKeyboard: [][]InlineKeyboardButton{
+			{
+				{Text: "Word (DOCX)", CallbackData: "conv:to:" + cid + ":docx"},
+				{Text: "PowerPoint (PPTX)", CallbackData: "conv:to:" + cid + ":pptx"},
+			},
+			{
+				{Text: "PDF", CallbackData: "conv:to:" + cid + ":pdf"},
+				{Text: "Excel (XLSX)", CallbackData: "conv:to:" + cid + ":xlsx"},
+			},
+			{
+				{Text: "صور (ZIP)", CallbackData: "conv:to:" + cid + ":images"},
+				{Text: "Canva (PPTX)", CallbackData: "conv:to:" + cid + ":canva"},
+				{Text: "ضغط PDF", CallbackData: "conv:to:" + cid + ":compress"},
 			},
 		},
 	}

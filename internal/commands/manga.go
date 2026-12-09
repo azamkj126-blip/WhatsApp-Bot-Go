@@ -11,7 +11,6 @@ import (
 	_ "image/png"
 	"io"
 	"net/http"
-	"net/url"
 	"runtime/debug"
 	"sort"
 	"strconv"
@@ -32,6 +31,7 @@ const (
 )
 
 type mangaSearchItem struct {
+	Source string
 	ID     string
 	Title  string
 	Status string
@@ -39,6 +39,7 @@ type mangaSearchItem struct {
 }
 
 type mangaChapter struct {
+	Source    string
 	ID        string
 	BackupIDs []string
 	Chapter   string
@@ -74,7 +75,9 @@ func (e mangaChapterEntry) langTag() string {
 }
 
 type mangaSession struct {
-	Step         int // 1 = choosing manga, 2 = choosing chapter, 3 = choosing language
+	Step         int // -1 = choosing source, 0 = typing title, 1 = choosing manga, 2 = choosing chapter, 3 = choosing language
+	Source       string
+	PendingQuery string
 	Results      []mangaSearchItem
 	Selected     mangaSearchItem
 	Chapters     []mangaChapterEntry // sorted latest -> oldest
@@ -127,63 +130,58 @@ func pickMangaTitle(attrs struct {
 
 func HandleMangaCommand(ctx *BotContext) {
 	parts := strings.Fields(ctx.Text)
-	if len(parts) < 2 {
-		sendMessage(ctx, "اكتب اسم المانجا أو المانهوا بعد الأمر.\nمثال: `.مانجا solo leveling`")
-		return
+	pendingQuery := ""
+	if len(parts) >= 2 {
+		pendingQuery = strings.TrimSpace(strings.Join(parts[1:], " "))
 	}
-	query := strings.TrimSpace(strings.Join(parts[1:], " "))
 
+	sessKey := ctx.ChatID.String() + "_" + ctx.Sender.User
+	mangaMu.Lock()
+	mangaSessions[sessKey] = &mangaSession{
+		Step:         -1,
+		PendingQuery: pendingQuery,
+		LastActivity: time.Now(),
+	}
+	mangaMu.Unlock()
+
+	sendMessage(ctx, "*[ المانجا والمانهوا — اختر المصدر / التطبيق ]*\n\n1. Team-X (عربي — كل الفصول)\n2. WeebCentral (إنجليزي — كل الفصول)\n3. MangaDex (عربي / إنجليزي)\n4. MangaPill (إنجليزي)\n5. Manga Slayer (يحتاج توكن)\n6. Manga Mello\n7. الكل (بحث شامل)\n\nأرسل رقم المصدر (من 1 إلى 7):")
+}
+
+func runWhatsAppMangaSearch(ctx *BotContext, sessKey, source, query string) {
 	go func() {
-		apiURL := fmt.Sprintf(
-			"https://api.mangadex.org/manga?title=%s&limit=10&hasAvailableChapters=true&availableTranslatedLanguage%%5B%%5D=en&availableTranslatedLanguage%%5B%%5D=ar&contentRating%%5B%%5D=safe&contentRating%%5B%%5D=suggestive&contentRating%%5B%%5D=erotica&order%%5BfollowedCount%%5D=desc",
-			url.QueryEscape(query),
-		)
-		resp, err := mangaHTTP.Get(apiURL)
-		if err != nil {
-			sendMessage(ctx, "تعذر الاتصال بمصدر المانجا.")
-			return
-		}
-		defer resp.Body.Close()
-
-		var parsed struct {
-			Data []struct {
-				ID         string `json:"id"`
-				Attributes struct {
-					Title     map[string]string   `json:"title"`
-					AltTitles []map[string]string `json:"altTitles"`
-					Status    string              `json:"status"`
-					Year      int                 `json:"year"`
-				} `json:"attributes"`
-			} `json:"data"`
-		}
-		if err := json.NewDecoder(resp.Body).Decode(&parsed); err != nil || len(parsed.Data) == 0 {
-			sendMessage(ctx, "ما لقيت أي مانجا بهذا الاسم.")
+		cands, err := SearchMangaBySourceClean(source, query)
+		if err != nil || len(cands) == 0 {
+			msg := "ما لقيت أي مانجا بهذا الاسم في المصدر المختار."
+			if err != nil {
+				msg = err.Error()
+			}
+			sendMessage(ctx, msg)
 			return
 		}
 
 		var items []mangaSearchItem
 		var sb strings.Builder
 		sb.WriteString("*نتائج المانجا / المانهوا:*\n\n")
-		for i, d := range parsed.Data {
-			title := pickMangaTitle(d.Attributes)
+		for i, c := range cands {
 			items = append(items, mangaSearchItem{
-				ID:     d.ID,
-				Title:  title,
-				Status: d.Attributes.Status,
-				Year:   d.Attributes.Year,
+				Source: c.Source,
+				ID:     c.ID,
+				Title:  c.Title,
+				Status: c.Status,
+				Year:   c.Year,
 			})
-			meta := d.Attributes.Status
-			if d.Attributes.Year > 0 {
-				meta = fmt.Sprintf("%s - %d", meta, d.Attributes.Year)
+			meta := c.Status
+			if c.Year > 0 {
+				meta = fmt.Sprintf("%s - %d", meta, c.Year)
 			}
-			sb.WriteString(fmt.Sprintf("%d. *%s* (%s)\n", i+1, title, meta))
+			sb.WriteString(fmt.Sprintf("%d. *%s* (%s)\n", i+1, c.Title, meta))
 		}
 		sb.WriteString("\nاكتب رقم العمل (مثال: `1` أو `.رقم 1`)")
 
-		sessKey := ctx.ChatID.String() + "_" + ctx.Sender.User
 		mangaMu.Lock()
 		mangaSessions[sessKey] = &mangaSession{
 			Step:         1,
+			Source:       source,
 			Results:      items,
 			LastActivity: time.Now(),
 		}
@@ -217,6 +215,45 @@ func HandleMangaSession(ctx *BotContext) bool {
 		mangaMu.Lock()
 		delete(mangaSessions, sessKey)
 		mangaMu.Unlock()
+		return true
+	}
+
+	if sess.Step == -1 {
+		srcMap := map[string]string{
+			"1": "teamx",
+			"2": "weebcentral",
+			"3": "mangadex",
+			"4": "mangapill",
+			"5": "mangaslayer",
+			"6": "mangamello",
+			"7": "all",
+		}
+		clean := strings.TrimSpace(strings.TrimPrefix(lower, "."))
+		src, ok := srcMap[clean]
+		if !ok {
+			return false
+		}
+		mangaMu.Lock()
+		sess.Source = src
+		sess.LastActivity = time.Now()
+		pq := sess.PendingQuery
+		if pq == "" {
+			sess.Step = 0
+		}
+		mangaMu.Unlock()
+		if pq != "" {
+			runWhatsAppMangaSearch(ctx, sessKey, src, pq)
+		} else {
+			sendMessage(ctx, "أرسل الآن اسم المانجا أو المانهوا للبحث في المصدر المختار:")
+		}
+		return true
+	}
+
+	if sess.Step == 0 {
+		if strings.HasPrefix(text, ".") || strings.HasPrefix(text, "/") {
+			return false
+		}
+		runWhatsAppMangaSearch(ctx, sessKey, sess.Source, text)
 		return true
 	}
 
@@ -389,63 +426,35 @@ func handleChapterSelection(ctx *BotContext, sessKey string, entry mangaChapterE
 }
 
 func fetchMangaChapters(ctx *BotContext, sessKey string, selected mangaSearchItem) {
-	var all []mangaChapter
-	offset := 0
-	for offset < 2000 {
-		apiURL := fmt.Sprintf(
-			"https://api.mangadex.org/manga/%s/feed?translatedLanguage%%5B%%5D=ar&translatedLanguage%%5B%%5D=en&order%%5Bchapter%%5D=desc&limit=500&offset=%d&contentRating%%5B%%5D=safe&contentRating%%5B%%5D=suggestive&contentRating%%5B%%5D=erotica",
-			selected.ID, offset,
-		)
-		resp, err := mangaHTTP.Get(apiURL)
+	chCands, err := FetchMangaChaptersClean(MangaCandidate{
+		Source: selected.Source,
+		ID:     selected.ID,
+		Title:  selected.Title,
+		Status: selected.Status,
+		Year:   selected.Year,
+	})
+	if err != nil || len(chCands) == 0 {
 		if err != nil {
-			break
+			sendMessage(ctx, err.Error())
+		} else {
+			sendMessage(ctx, "لا توجد فصول متاحة للتحميل لهذه المانجا.")
 		}
-		var feed struct {
-			Total int `json:"total"`
-			Data  []struct {
-				ID         string `json:"id"`
-				Attributes struct {
-					Chapter       string  `json:"chapter"`
-					Title         string  `json:"title"`
-					Lang          string  `json:"translatedLanguage"`
-					Pages         int     `json:"pages"`
-					ExternalURL   *string `json:"externalUrl"`
-					IsUnavailable bool    `json:"isUnavailable"`
-				} `json:"attributes"`
-			} `json:"data"`
-		}
-		decErr := json.NewDecoder(resp.Body).Decode(&feed)
-		resp.Body.Close()
-		if decErr != nil || len(feed.Data) == 0 {
-			break
-		}
-		for _, c := range feed.Data {
-			if c.Attributes.Pages <= 0 || c.Attributes.IsUnavailable || (c.Attributes.ExternalURL != nil && *c.Attributes.ExternalURL != "") {
-				continue
-			}
-			chNum := strings.TrimSpace(c.Attributes.Chapter)
-			if chNum == "" {
-				chNum = "0"
-			}
-			ord, _ := strconv.ParseFloat(chNum, 64)
-			all = append(all, mangaChapter{
-				ID:      c.ID,
-				Chapter: chNum,
-				Title:   strings.TrimSpace(c.Attributes.Title),
-				Lang:    c.Attributes.Lang,
-				Pages:   c.Attributes.Pages,
-				Order:   ord,
-			})
-		}
-		offset += len(feed.Data)
-		if offset >= feed.Total {
-			break
-		}
+		return
 	}
 
-	if len(all) == 0 {
-		sendMessage(ctx, "لا توجد فصول متاحة للتحميل لهذه المانجا.")
-		return
+	var all []mangaChapter
+	for _, c := range chCands {
+		ord, _ := strconv.ParseFloat(c.Chapter, 64)
+		all = append(all, mangaChapter{
+			Source:    c.Source,
+			ID:        c.ID,
+			BackupIDs: c.BackupIDs,
+			Chapter:   c.Chapter,
+			Title:     c.Title,
+			Lang:      c.Lang,
+			Pages:     c.Pages,
+			Order:     ord,
+		})
 	}
 
 	entries := groupChaptersByLanguage(all)
@@ -792,40 +801,21 @@ func fetchAtHomeServer(chapterIDs []string) (*atHomeServerResp, error) {
 func downloadAndSendMangaChapter(ctx *BotContext, mangaTitle string, ch mangaChapter) {
 	defer debug.FreeOSMemory()
 
-	candidateIDs := append([]string{ch.ID}, ch.BackupIDs...)
-	atHome, err := fetchAtHomeServer(candidateIDs)
-	if err != nil {
-		sendMessage(ctx, "تعذر جلب سيرفر صور الفصل.")
-		return
-	}
-
-	pages, err := downloadMangaPages(atHome.BaseURL, atHome.Chapter.Hash, atHome.Chapter.Data, false)
-	if err != nil && len(atHome.Chapter.DataSaver) > 0 {
-		pages, err = downloadMangaPages(atHome.BaseURL, atHome.Chapter.Hash, atHome.Chapter.DataSaver, true)
-	}
-	if err != nil {
-		sendMessage(ctx, "فشل تحميل صفحات الفصل.")
-		return
-	}
-
-	pdfBytes, err := buildMangaPDF(pages)
-	pages = nil
-	debug.FreeOSMemory()
-
-	// If full quality exceeded 45MB, retry with data-saver to fit WhatsApp/Render limits
-	if (err != nil || len(pdfBytes) > 45*1024*1024) && len(atHome.Chapter.DataSaver) > 0 {
-		if dsPages, dsErr := downloadMangaPages(atHome.BaseURL, atHome.Chapter.Hash, atHome.Chapter.DataSaver, true); dsErr == nil {
-			if dsPDF, bErr := buildMangaPDF(dsPages); bErr == nil {
-				pdfBytes = dsPDF
-				err = nil
-			}
-			dsPages = nil
-			debug.FreeOSMemory()
-		}
-	}
-
+	pdfBytes, fileName, err := BuildMangaChapterPDFBytes(mangaTitle, MangaChapterCandidate{
+		Source:    ch.Source,
+		ID:        ch.ID,
+		BackupIDs: ch.BackupIDs,
+		Chapter:   ch.Chapter,
+		Title:     ch.Title,
+		Lang:      ch.Lang,
+		Pages:     ch.Pages,
+	})
 	if err != nil || len(pdfBytes) == 0 {
-		sendMessage(ctx, "فشل تجميع الفصل في ملف PDF.")
+		if err != nil {
+			sendMessage(ctx, err.Error())
+		} else {
+			sendMessage(ctx, "فشل تجميع الفصل في ملف PDF.")
+		}
 		return
 	}
 
@@ -840,11 +830,13 @@ func downloadAndSendMangaChapter(ctx *BotContext, mangaTitle string, ch mangaCha
 		return
 	}
 
-	safeName := strings.ReplaceAll(mangaTitle, "/", "-")
-	if safeName == "" {
-		safeName = "Manga"
+	if fileName == "" {
+		safeName := strings.ReplaceAll(mangaTitle, "/", "-")
+		if safeName == "" {
+			safeName = "Manga"
+		}
+		fileName = fmt.Sprintf("%s - Ch %s [%s].pdf", safeName, ch.Chapter, strings.ToUpper(ch.Lang))
 	}
-	fileName := fmt.Sprintf("%s - Ch %s [%s].pdf", safeName, ch.Chapter, strings.ToUpper(ch.Lang))
 
 	docMsg := &waProto.DocumentMessage{
 		URL:           proto.String(up.URL),

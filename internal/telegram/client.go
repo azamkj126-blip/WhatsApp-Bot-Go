@@ -481,6 +481,17 @@ func (c *Client) SendVideoFile(chatID, replyToID int64, filePath, caption string
 	return c.postMultipart("sendVideo", fields, "video", filepath.Base(filePath), data)
 }
 
+func (c *Client) SendAnimationBytes(chatID, replyToID int64, filename string, data []byte, caption string) error {
+	fields := map[string]string{
+		"chat_id": strconv.FormatInt(chatID, 10),
+		"caption": caption,
+	}
+	if replyToID > 0 {
+		fields["reply_to_message_id"] = strconv.FormatInt(replyToID, 10)
+	}
+	return c.postMultipart("sendAnimation", fields, "animation", filename, data)
+}
+
 func (c *Client) SendAudioBytes(chatID, replyToID int64, filename string, data []byte, title string) error {
 	fields := map[string]string{
 		"chat_id": strconv.FormatInt(chatID, 10),

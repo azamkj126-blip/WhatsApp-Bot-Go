@@ -41,8 +41,9 @@ type DispatchResponse struct {
 }
 
 type userbotPending struct {
-	Kind       string // "pin_type", "pin_match_count", "quran_juz", "quran_surah", "manga_pick", "manga_ch", "novel_pick", "aki", "xo", "chess"
+	Kind       string // "pin_type", "quran_juz", "quran_surah", "manga_source", "manga_query", "manga_pick", "manga_ch", "book_source", "book_query", "novel_pick", "conv_target", "aki", "xo", "chess"
 	Query      string
+	Source     string
 	Count      int
 	Juz        int
 	Manga      []commands.MangaCandidate
@@ -51,6 +52,8 @@ type userbotPending struct {
 	MangaPage  int
 	MangaLang  string
 	Novels     []commands.NovelCandidate
+	ConvData   []byte
+	ConvName   string
 	Aki        *commands.AkiCleanState
 	XO         *games.XOGame
 	Chess      *games.ChessGame
@@ -121,22 +124,10 @@ func DispatchUserbotCommand(req DispatchRequest) DispatchResponse {
 		clean := strings.TrimSpace(strings.TrimPrefix(rawText, "/"))
 		switch pend.Kind {
 		case "pin_type":
-			aspectMap := map[string]string{"1": "icon", "2": "banner", "3": "wallpaper", "5": "gif", "6": "video"}
-			if clean == "4" {
-				ubPendingMu.Lock()
-				pend.Kind = "pin_match_count"
-				ubPending[req.ChatID] = pend
-				ubPendingMu.Unlock()
-				return promptItem(fmt.Sprintf("[ التطقيم ]\n----------------------\nالبحث: %s\nعدد التطقيمات: %d\n\nأرسل عدد الأشخاص من 2 إلى 5:", pend.Query, pend.Count))
-			}
+			aspectMap := map[string]string{"1": "icon", "2": "banner", "3": "wallpaper", "4": "gif", "5": "video"}
 			if aspect, ok := aspectMap[clean]; ok {
 				clearUserbotPending(req.ChatID)
 				return fetchUserbotPinterestCategory(pend.Query, aspect, pend.Count)
-			}
-		case "pin_match_count":
-			if n := pinterest.ParseMatchingCount(clean); n >= 2 && n <= 5 {
-				clearUserbotPending(req.ChatID)
-				return fetchUserbotMatchingAlbums(req.ChatID, pend.Query, n, pend.Count)
 			}
 		case "quran_juz":
 			if j, err := strconv.Atoi(clean); err == nil && j >= 1 && j <= 30 {
@@ -238,15 +229,76 @@ func DispatchUserbotCommand(req DispatchRequest) DispatchResponse {
 					Text:     fmt.Sprintf("%s — Ch %s (أرسل رقم فصل آخر أو التالي/السابق)", pend.MangaTitle, ch.Chapter),
 				}}}
 			}
+		case "manga_source":
+			srcMap := map[string]string{
+				"1": "teamx", "2": "weebcentral", "3": "mangadex",
+				"4": "mangapill", "5": "mangaslayer", "6": "mangamello", "7": "all",
+			}
+			if src, ok := srcMap[clean]; ok {
+				if pend.Query != "" {
+					clearUserbotPending(req.ChatID)
+					return runUserbotMangaSearch(req.ChatID, src, pend.Query)
+				}
+				ubPendingMu.Lock()
+				pend.Kind = "manga_query"
+				pend.Source = src
+				ubPending[req.ChatID] = pend
+				ubPendingMu.Unlock()
+				return promptItem(fmt.Sprintf("[ المصدر: %s ]\n----------------------\nأرسل الآن اسم المانجا أو المانهوا للبحث فيه:", src))
+			}
+		case "manga_query":
+			clearUserbotPending(req.ChatID)
+			return runUserbotMangaSearch(req.ChatID, pend.Source, rawText)
+		case "book_source":
+			srcMap := map[string]string{"1": "archive", "2": "openlibrary", "3": "all"}
+			if src, ok := srcMap[clean]; ok {
+				if pend.Query != "" {
+					clearUserbotPending(req.ChatID)
+					return runUserbotBookSearch(req.ChatID, src, pend.Query)
+				}
+				ubPendingMu.Lock()
+				pend.Kind = "book_query"
+				pend.Source = src
+				ubPending[req.ChatID] = pend
+				ubPendingMu.Unlock()
+				return promptItem(fmt.Sprintf("[ المصدر: %s ]\n----------------------\nأرسل الآن اسم الكتاب أو الرواية للبحث فيه:", src))
+			}
+		case "book_query":
+			clearUserbotPending(req.ChatID)
+			return runUserbotBookSearch(req.ChatID, pend.Source, rawText)
+		case "conv_target":
+			tMap := map[string]string{"1": "docx", "2": "pptx", "3": "pdf", "4": "xlsx", "5": "images", "6": "canva", "7": "compress"}
+			target := clean
+			if mapped, ok := tMap[clean]; ok {
+				target = mapped
+			}
+			clearUserbotPending(req.ChatID)
+			return runUserbotConvert(pend.ConvData, pend.ConvName, target)
 		case "novel_pick":
 			if idx, err := strconv.Atoi(clean); err == nil && idx >= 1 && idx <= len(pend.Novels) {
 				clearUserbotPending(req.ChatID)
 				chosen := pend.Novels[idx-1]
-				pdfBytes, fname, err := commands.BuildNovelPDFBytes(chosen)
-				if err != nil {
-					return textItem(err.Error())
+				parts, err := commands.BuildNovelPDFParts(chosen)
+				if err != nil || len(parts) == 0 {
+					if err != nil {
+						return textItem(err.Error())
+					}
+					return textItem("تعذر تحميل الكتاب.")
 				}
-				return fileItem("document", fname, pdfBytes, chosen.Title)
+				var items []DispatchMediaItem
+				for i, fp := range parts {
+					capTxt := chosen.Title
+					if len(parts) > 1 {
+						capTxt = fmt.Sprintf("%s — الجزء %d من %d", chosen.Title, i+1, len(parts))
+					}
+					items = append(items, DispatchMediaItem{
+						Kind:     "document",
+						FileB64:  base64.StdEncoding.EncodeToString(fp.Data),
+						Filename: fp.Filename,
+						Text:     capTxt,
+					})
+				}
+				return DispatchResponse{Handled: true, Items: items}
 			}
 		case "aki":
 			if pend.Aki == nil {
@@ -405,12 +457,11 @@ func DispatchUserbotCommand(req DispatchRequest) DispatchResponse {
 [ 01 ] الميديا وبنتريست
   • .تحميل [رابط أو اسم] — تحميل فيديو (يوتيوب / تيك توك / انستا)
   • .mp3 — تحويل فيديو إلى MP3 (بالرد)
-  • .بينتريست [بحث] [عدد] — بحث صور وتطقيمات (2 إلى 5)
-  • .تطقيم [بحث] [2-5] — تطقيمات مجمعة في ألبوم
+  • .بينتريست [بحث] [عدد] — بحث صور وGIF وفيديو من بينتريست
 
 [ 02 ] المانجا والكتب والروايات
-  • .مانجا / .مانهاوا [اسم] — بحث وقراءة الفصول PDF
-  • .كتاب / .رواية [اسم] — البحث وتحميل الكتب والروايات PDF
+  • .مانجا / .مانهاوا [اسم] — اختيار المصدر أولاً ثم البحث وقراءة الفصول PDF
+  • .كتاب / .رواية [اسم] — اختيار المصدر وتحميل الكتب PDF (مع تقسيم الكتب >48MB تلقائياً)
 
 [ 03 ] الملصقات والحزم والخطوط
   • .ملصق / .ملصق دائري / .ملصق شفاف / .لصورة
@@ -431,7 +482,8 @@ func DispatchUserbotCommand(req DispatchRequest) DispatchResponse {
   • .سورة [اسم] / .تفسير [سورة] [آية]
   • .اسماء الله / .حديث / .قائمة الاحاديث / .مواعيد صلاة [مدينة]
 
-[ 07 ] الأدوات المميزة
+[ 07 ] الأدوات المميزة وتحويل الملفات
+  • .تحويل [word/pptx/pdf/xlsx/صور/canva] — تحويل المستندات والملفات (بالرد على الملف)
   • .ويكيبيديا [موضوع] — ملخص موسوعي مفصل مع صورة
   • .طقس [مدينة] — حالة الطقس
   • .ايميل / .فحص ايميل — بريد مؤقت وصندوق الوارد`)
@@ -445,14 +497,7 @@ func DispatchUserbotCommand(req DispatchRequest) DispatchResponse {
 		ubPendingMu.Lock()
 		ubPending[req.ChatID] = userbotPending{Kind: "pin_type", Query: q, Count: c}
 		ubPendingMu.Unlock()
-		return promptItem(fmt.Sprintf("[ بينتريست — %s ]\n----------------------\n1. Icons\n2. Banner\n3. Wallpaper\n4. Matching Icons (تطقيم)\n5. GIF\n6. Video\n\nأرسل الرقم المطلوب (1-6):", q))
-
-	case ".تطقيم", "/match":
-		q, n := pinterest.ParseMatchingQueryAndCount(arg)
-		if q == "" && arg == "" {
-			q = "anime"
-		}
-		return fetchUserbotMatchingAlbums(req.ChatID, q, n, 1)
+		return promptItem(fmt.Sprintf("[ بينتريست — %s ]\n----------------------\n1. Icons\n2. Banner\n3. Wallpaper\n4. GIF\n5. Video\n\nأرسل الرقم المطلوب (1-5):", q))
 
 	case ".فوريو", "/foryou":
 		pins := pinterest.ForYouPinterest("all")
@@ -488,52 +533,31 @@ func DispatchUserbotCommand(req DispatchRequest) DispatchResponse {
 		}
 		return fileItem("audio", "extracted.mp3", out, "")
 
-	// Section 02: Manga & Books/Novels
+	// Section 02: Manga & Books/Novels (with Source Picker)
 	case ".مانجا", ".مانهاوا", ".مانهوا", "/manga", "/manhwa":
-		if arg == "" {
-			return textItem("اكتب اسم المانجا أو المانهوا، مثال: .مانجا solo leveling")
-		}
-		items, err := commands.SearchMangaListClean(arg)
-		if err != nil {
-			return textItem(err.Error())
-		}
 		ubPendingMu.Lock()
-		ubPending[req.ChatID] = userbotPending{Kind: "manga_pick", Manga: items}
+		ubPending[req.ChatID] = userbotPending{Kind: "manga_source", Query: arg}
 		ubPendingMu.Unlock()
-		var sb strings.Builder
-		sb.WriteString(fmt.Sprintf("[ نتائج المانجا / المانهوا — %s ]\n----------------------\n", arg))
-		for i, it := range items {
-			meta := it.Status
-			if it.Year > 0 {
-				meta = fmt.Sprintf("%s - %d", meta, it.Year)
-			}
-			sb.WriteString(fmt.Sprintf("%d. %s (%s)\n", i+1, it.Title, meta))
-		}
-		sb.WriteString("\nأرسل رقم العمل لعرض الفصول:")
-		return promptItem(sb.String())
+		return promptItem("[ المانجا والمانهوا — اختر المصدر ]\n----------------------\n1. Team-X (عربي — كل الفصول)\n2. WeebCentral (إنجليزي — كل الفصول)\n3. MangaDex (عربي / إنجليزي)\n4. MangaPill (إنجليزي)\n5. Manga Slayer\n6. Manga Mello\n7. الكل (بحث شامل)\n\nأرسل رقم المصدر (1-7):")
 
 	case ".كتاب", ".رواية", "/book", "/novel":
-		if arg == "" {
-			return textItem("اكتب اسم الكتاب أو الرواية، مثال: .كتاب أرض زيكولا")
-		}
-		items, err := commands.SearchNovelsListClean(arg)
-		if err != nil {
-			return textItem(err.Error())
-		}
 		ubPendingMu.Lock()
-		ubPending[req.ChatID] = userbotPending{Kind: "novel_pick", Novels: items}
+		ubPending[req.ChatID] = userbotPending{Kind: "book_source", Query: arg}
 		ubPendingMu.Unlock()
-		var sb strings.Builder
-		sb.WriteString(fmt.Sprintf("[ الكتب والروايات PDF — %s ]\n----------------------\n", arg))
-		for i, it := range items {
-			if it.Creator != "" && strings.ToLower(it.Creator) != "unknown" {
-				sb.WriteString(fmt.Sprintf("%d. %s — %s\n", i+1, it.Title, it.Creator))
-			} else {
-				sb.WriteString(fmt.Sprintf("%d. %s\n", i+1, it.Title))
-			}
+		return promptItem("[ الكتب والروايات — اختر المصدر ]\n----------------------\n1. Archive.org (PDF)\n2. OpenLibrary\n3. الكل (بحث شامل)\n\nأرسل رقم المصدر (1-3):")
+
+	case ".تحويل", ".محول", "/convert":
+		media, name, ok := getMediaBytes(&req)
+		if !ok {
+			return textItem(commands.FormatConverterHelpText())
 		}
-		sb.WriteString("\nأرسل رقم الكتاب لتحميله PDF:")
-		return promptItem(sb.String())
+		if strings.TrimSpace(arg) == "" {
+			ubPendingMu.Lock()
+			ubPending[req.ChatID] = userbotPending{Kind: "conv_target", ConvData: media, ConvName: name}
+			ubPendingMu.Unlock()
+			return promptItem(fmt.Sprintf("[ محول الملفات — %s ]\n----------------------\n1. Word (DOCX)\n2. PowerPoint (PPTX)\n3. PDF\n4. Excel (XLSX)\n5. صور (ZIP)\n6. Canva (PPTX)\n7. ضغط PDF\n\nأرسل رقم الصيغة أو اسمها:", name))
+		}
+		return runUserbotConvert(media, name, arg)
 
 	// Section 03: Stickers, Effects & Fonts
 	case ".ملصق", "/sticker", ".زرف", ".سرقة", "/steal":
@@ -902,7 +926,7 @@ func fetchUserbotPinterestCategory(query, aspect string, count int) DispatchResp
 	var pins []pinterest.PinResult
 	switch aspect {
 	case "gif":
-		pins = pinterest.SearchTenorGifs(query, count)
+		pins = pinterest.SearchPinterestGifs(query, count)
 	case "video":
 		pins = pinterest.SearchPinterestMedia(query, ".mp4", count)
 	default:
@@ -911,7 +935,28 @@ func fetchUserbotPinterestCategory(query, aspect string, count int) DispatchResp
 	if len(pins) == 0 {
 		return textItem("لم يتم العثور على نتائج.")
 	}
-	if aspect == "video" || aspect == "gif" {
+	if aspect == "gif" {
+		var items []DispatchMediaItem
+		for _, p := range pins {
+			if len(items) >= count {
+				break
+			}
+			raw, err := pinterest.DownloadImage(p.URL)
+			if err != nil || len(raw) < 200 {
+				continue
+			}
+			fname := "pin.gif"
+			if strings.HasSuffix(strings.ToLower(p.URL), ".mp4") {
+				fname = "pin.mp4"
+			}
+			items = append(items, DispatchMediaItem{Kind: "video", FileB64: base64.StdEncoding.EncodeToString(raw), Filename: fname})
+		}
+		if len(items) == 0 {
+			return textItem("تعذر تحميل صور GIF من بينتريست.")
+		}
+		return DispatchResponse{Handled: true, Items: items}
+	}
+	if aspect == "video" {
 		var items []DispatchMediaItem
 		for _, p := range pins {
 			if len(items) >= count {
@@ -1002,6 +1047,65 @@ func buildAlbumFromPins(pins []pinterest.PinResult, count int, caption string) D
 	}}}
 }
 
+func runUserbotMangaSearch(chatID, source, query string) DispatchResponse {
+	items, err := commands.SearchMangaBySourceClean(source, query)
+	if err != nil {
+		return textItem(err.Error())
+	}
+	ubPendingMu.Lock()
+	ubPending[chatID] = userbotPending{Kind: "manga_pick", Source: source, Manga: items}
+	ubPendingMu.Unlock()
+	var sb strings.Builder
+	sb.WriteString(fmt.Sprintf("[ نتائج %s — %s ]\n----------------------\n", source, query))
+	for i, it := range items {
+		meta := it.Status
+		if it.Year > 0 {
+			meta = fmt.Sprintf("%s - %d", meta, it.Year)
+		}
+		sb.WriteString(fmt.Sprintf("%d. %s (%s)\n", i+1, it.Title, meta))
+	}
+	sb.WriteString("\nأرسل رقم العمل لعرض الفصول:")
+	return promptItem(sb.String())
+}
+
+func runUserbotBookSearch(chatID, source, query string) DispatchResponse {
+	items, err := commands.SearchNovelsBySourceClean(source, query)
+	if err != nil {
+		return textItem(err.Error())
+	}
+	ubPendingMu.Lock()
+	ubPending[chatID] = userbotPending{Kind: "novel_pick", Source: source, Novels: items}
+	ubPendingMu.Unlock()
+	var sb strings.Builder
+	sb.WriteString(fmt.Sprintf("[ الكتب والروايات (%s) — %s ]\n----------------------\n", source, query))
+	for i, it := range items {
+		if it.Creator != "" && strings.ToLower(it.Creator) != "unknown" {
+			sb.WriteString(fmt.Sprintf("%d. %s — %s\n", i+1, it.Title, it.Creator))
+		} else {
+			sb.WriteString(fmt.Sprintf("%d. %s\n", i+1, it.Title))
+		}
+	}
+	sb.WriteString("\nأرسل رقم الكتاب لتحميله PDF:")
+	return promptItem(sb.String())
+}
+
+func runUserbotConvert(data []byte, filename, target string) DispatchResponse {
+	outParts, err := commands.ConvertDocumentBytes(data, filename, target)
+	if err != nil {
+		return textItem(err.Error())
+	}
+	var items []DispatchMediaItem
+	for _, p := range outParts {
+		items = append(items, DispatchMediaItem{
+			Kind:     "document",
+			FileB64:  base64.StdEncoding.EncodeToString(p.Data),
+			Filename: p.Filename,
+			Text:     "تم التحويل: " + p.Filename,
+		})
+	}
+	return DispatchResponse{Handled: true, Items: items}
+}
+
 // StartBridgeServer starts the local HTTP JSON bridge for the Telethon Userbot.
 func StartBridgeServer(addr string) error {
 	mux := http.NewServeMux()
@@ -1010,7 +1114,7 @@ func StartBridgeServer(addr string) error {
 			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 			return
 		}
-		body, err := io.ReadAll(io.LimitReader(r.Body, 25*1024*1024))
+		body, err := io.ReadAll(io.LimitReader(r.Body, 70*1024*1024))
 		if err != nil {
 			http.Error(w, err.Error(), http.StatusBadRequest)
 			return

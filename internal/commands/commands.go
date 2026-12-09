@@ -597,6 +597,8 @@ func Handle(ctx *BotContext) {
 		HandlePDF(ctx)
 	case ".اسم pdf":
 		HandleRenamePDF(ctx)
+	case ".تحويل", ".محول", ".convert":
+		HandleConvertCommand(ctx)
 	case ".مانجا", ".مانهاوا", ".مانهوا":
 		HandleMangaCommand(ctx)
 	case ".اسم انمي", ".اسم الانمي", ".اسم الأنمي":
@@ -1752,6 +1754,7 @@ func showCommands(ctx *BotContext) {
 ║ ◈ .نص / .تفريغ / .لخص / .دبلج ┊ تحويل الصوت لنص.
 ║ ◈ .ترجم / .عربي / .انجليزي / .ياباني ┊ الترجمة.
 ║ ◈ .pdf / .اسم pdf ┊ تحويل الصور لـ PDF.
+║ ◈ .تحويل [word/pptx/pdf/xlsx/صور/canva] ┊ تحويل المستندات والملفات.
 ║ ◈ .qr code [رابط] / .qr ┊ إنشاء رمز QR.
 ║ ◈ .فك qr ┊ قراءة QR من صورة أو ملصق.
 ║ ◈ .فحص رابط [رابط] ┊ فحص أمان الرابط والتحويلات.

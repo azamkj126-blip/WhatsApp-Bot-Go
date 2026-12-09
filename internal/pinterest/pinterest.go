@@ -235,50 +235,73 @@ func SearchTenorGifs(query string, count int) []PinResult {
 }
 
 func SearchPinterestGifs(query string, count int) []PinResult {
-	pins, _ := SearchPinterest(query+" gif", "all", count+20, "")
+	if count < 1 {
+		count = 4
+	}
+	results, _ := SearchPinterest(query+" gif", "gif", count*2, "")
+	if len(results) < count {
+		more, _ := SearchPinterest(query, "gif", count*2, "")
+		seen := make(map[string]bool, len(results))
+		for _, r := range results {
+			seen[r.URL] = true
+		}
+		for _, m := range more {
+			if !seen[m.URL] {
+				seen[m.URL] = true
+				results = append(results, m)
+			}
+		}
+	}
+	if len(results) >= count {
+		return results[:count]
+	}
+
+	// Fallback: inspect raw pins via /v3/pins/<id>/ for embedded .mp4 or .gif media
+	pins, _ := SearchPinterest(query+" gif", "all", count+12, "")
 	if len(pins) == 0 {
-		return nil
+		return results
 	}
 
 	client := &http.Client{Timeout: 10 * time.Second}
-	var results []PinResult
 	var wg sync.WaitGroup
 	var mu sync.Mutex
+	seen := make(map[string]bool, len(results))
+	for _, r := range results {
+		seen[r.URL] = true
+	}
 
 	max := count + 10
 	if len(pins) < max {
 		max = len(pins)
 	}
-
 	for i := 0; i < max; i++ {
 		p := pins[i]
 		if p.ID == "" {
 			continue
 		}
-
 		wg.Add(1)
 		go func(id string) {
 			defer wg.Done()
 			req, _ := http.NewRequest("GET", "https://api.pinterest.com/v3/pins/"+id+"/", nil)
 			setPinterestHeaders(req)
-
 			resp, err := client.Do(req)
 			if err != nil {
 				return
 			}
-
 			bodyBytes, _ := ioutil.ReadAll(resp.Body)
 			resp.Body.Close()
 
 			var respJson interface{}
 			json.Unmarshal(bodyBytes, &respJson)
-
-			mp4Url := extractMediaByExtension(respJson, ".mp4")
-
-			if mp4Url != "" {
+			mediaURL := extractMediaByExtension(respJson, ".gif")
+			if mediaURL == "" {
+				mediaURL = extractMediaByExtension(respJson, ".mp4")
+			}
+			if mediaURL != "" {
 				mu.Lock()
-				if len(results) < count {
-					results = append(results, PinResult{ID: id, Title: "GIF", URL: mp4Url})
+				if !seen[mediaURL] && len(results) < count {
+					seen[mediaURL] = true
+					results = append(results, PinResult{ID: id, Title: "GIF", URL: mediaURL})
 				}
 				mu.Unlock()
 			}
@@ -308,9 +331,17 @@ func parsePinterestData(data []interface{}, aspect string) []PinResult {
 
 		if aspect == "video" {
 			imgUrl = extractMediaByExtension(pin, ".mp4")
+			if imgUrl == "" {
+				continue
+			}
 		} else if aspect == "gif" {
 			imgUrl = extractMediaByExtension(pin, ".gif")
-			// Sometimes GIFs are just labeled .gif in images.originals.url, which is also caught
+			if imgUrl == "" {
+				imgUrl = extractMediaByExtension(pin, ".mp4")
+			}
+			if imgUrl == "" {
+				continue
+			}
 		}
 
 		if imgUrl == "" {
@@ -450,7 +481,10 @@ func SearchPinterest(query string, aspect string, count int, startBookmark strin
 		if count <= 35 {
 			pageSize = 50
 		}
-		searchUrl := fmt.Sprintf("https://api.pinterest.com/v3/search/pins/?rs=typed&pinrep_img_width=474x&query=%s&page_size=%d", query, pageSize)
+		searchUrl := fmt.Sprintf("https://api.pinterest.com/v3/search/pins/?rs=typed&query=%s&page_size=%d&fields=pin.id,pin.title,pin.description,pin.images,pin.videos,pin.story_pin_data", query, pageSize)
+		if aspect != "gif" && aspect != "video" {
+			searchUrl += "&pinrep_img_width=474x"
+		}
 		if currentBookmark != "" {
 			searchUrl += "&bookmark=" + url.QueryEscape(currentBookmark)
 		}
