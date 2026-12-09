@@ -1910,6 +1910,10 @@ func downloadMangaSlayerPages(chID string) ([][]byte, error) {
 		return nil, err
 	}
 	defer resp.Body.Close()
+	if resp.StatusCode != 200 {
+		b, _ := io.ReadAll(io.LimitReader(resp.Body, 256))
+		return nil, fmt.Errorf("تعذر جلب صفحات الفصل من Manga Slayer (HTTP %d: %s) — جرب مصدر Team-X (ar) أو WeebCentral (en)", resp.StatusCode, strings.TrimSpace(string(b)))
+	}
 	var parsed struct {
 		Data []struct {
 			URL string `json:"page_image_url"`

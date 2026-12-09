@@ -2,7 +2,7 @@ services:
   - type: web
     name: whatsapp-bot
     env: go
-    buildCommand: go build -o bot .
+    buildCommand: (pip3 install --user pypdf python-docx python-pptx openpyxl Pillow pymupdf pdf2docx || true) && go build -o bot .
     startCommand: ./bot
     envVars:
       - key: GO_VERSION

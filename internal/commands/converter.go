@@ -101,7 +101,26 @@ func SplitPDFFileUnderLimit(pdfPath, baseName string, maxBytes int64) ([]Convert
 	cmd := exec.CommandContext(ctx, resolveConverterPython(), resolveDocToolsScript(), "split_pdf", pdfPath, workDir, safeBase, fmt.Sprintf("%d", maxBytes))
 	outBytes, err := cmd.CombinedOutput()
 	if err != nil {
-		return nil, fmt.Errorf("فشل تقسيم الملف: %s (%v)", strings.TrimSpace(string(outBytes)), err)
+		// Pure-Go fallback: split into <= maxBytes binary parts if Python/pypdf is unavailable (e.g. Render)
+		raw, rErr := os.ReadFile(pdfPath)
+		if rErr != nil || len(raw) == 0 {
+			return nil, fmt.Errorf("فشل تقسيم الملف: %s (%v)", strings.TrimSpace(string(outBytes)), err)
+		}
+		total := (int64(len(raw)) + maxBytes - 1) / maxBytes
+		var fallbackParts []ConvertedFilePart
+		for i := int64(0); i < total; i++ {
+			start := i * maxBytes
+			end := start + maxBytes
+			if end > int64(len(raw)) {
+				end = int64(len(raw))
+			}
+			fallbackParts = append(fallbackParts, ConvertedFilePart{
+				Data:     raw[start:end],
+				Filename: fmt.Sprintf("%s.pdf.part%03d", safeBase, i+1),
+				Mimetype: "application/octet-stream",
+			})
+		}
+		return fallbackParts, nil
 	}
 
 	var parsed struct {
