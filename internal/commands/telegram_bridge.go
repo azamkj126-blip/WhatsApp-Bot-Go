@@ -1396,19 +1396,27 @@ func SearchMangaBySourceClean(source, query string) ([]MangaCandidate, error) {
 	}
 }
 
-func searchMangaSlayer(query string) ([]MangaCandidate, error) {
+func mangaSlayerHeaders(req *http.Request) {
 	tok := strings.TrimSpace(os.Getenv("MANGA_SLAYER_TOKEN"))
 	if tok == "" {
-		return nil, fmt.Errorf("تطبيق Manga Slayer (api.mangaslayers.com) يتطلب تسجيل دخول وتوكن Bearer (MANGA_SLAYER_TOKEN) مأخوذ من جلسة التطبيق. يمكنك اختيار Team-X (عربي) للبحث مباشرة بدون توكن.")
+		tok = "Bearer eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiJBdXRoZW50aWNhdGlvbiIsImlzcyI6Imh0dHA6Ly8wLjAuMC4wOjgwODAiLCJpZCI6IjExMDQyNTg0NjAxNTE4MDcxODI2MSIsIm5hbWUiOiJhenphbSIsImV4cCI6MTc5ODAyODU1MH0.3wUhyXbglhaPM1sqsYU6ydoescHHE1Ab0fVrPztvvzc"
 	}
-	payload, _ := json.Marshal(map[string]string{"title": query})
-	req, _ := http.NewRequest("POST", "https://api.mangaslayers.com/manga/search", bytes.NewReader(payload))
-	req.Header.Set("Content-Type", "application/json")
 	if !strings.HasPrefix(strings.ToLower(tok), "bearer ") {
 		tok = "Bearer " + tok
 	}
 	req.Header.Set("Authorization", tok)
-	req.Header.Set("User-Agent", "okhttp/4.12.0")
+	req.Header.Set("X-Api-Key", "dd2eb612-b6df-4db6-a90c-3fe484270750")
+	req.Header.Set("User-Agent", "okhttp/5.0.0-alpha.12")
+}
+
+func searchMangaSlayer(query string) ([]MangaCandidate, error) {
+	payload, _ := json.Marshal(map[string]interface{}{
+		"genres": []string{},
+		"query":  query,
+	})
+	req, _ := http.NewRequest("POST", "https://api.mangaslayers.com/manga/search?page=1&size=30", bytes.NewReader(payload))
+	req.Header.Set("Content-Type", "application/json; charset=UTF-8")
+	mangaSlayerHeaders(req)
 	resp, err := mangaHTTP.Do(req)
 	if err != nil {
 		return nil, fmt.Errorf("تعذر الاتصال بخادم Manga Slayer: %v", err)
@@ -1417,32 +1425,30 @@ func searchMangaSlayer(query string) ([]MangaCandidate, error) {
 	if resp.StatusCode == 401 || resp.StatusCode == 403 {
 		return nil, fmt.Errorf("انتهت صلاحية توكن Manga Slayer (HTTP %d)، حدّث MANGA_SLAYER_TOKEN", resp.StatusCode)
 	}
-	var parsed struct {
-		Data []struct {
-			ID    interface{} `json:"id"`
-			Title string      `json:"manga_title"`
-			Name  string      `json:"title"`
-			Cover string      `json:"manga_cover_image_url"`
-		} `json:"data"`
+	var items []struct {
+		ID     interface{} `json:"_id"`
+		Title  string      `json:"title"`
+		Poster string      `json:"poster"`
 	}
-	if err := json.NewDecoder(resp.Body).Decode(&parsed); err != nil {
+	if err := json.NewDecoder(resp.Body).Decode(&items); err != nil {
 		return nil, fmt.Errorf("تعذر قراءة نتائج Manga Slayer")
 	}
 	var out []MangaCandidate
-	for _, it := range parsed.Data {
+	for _, it := range items {
 		title := strings.TrimSpace(it.Title)
 		if title == "" {
-			title = strings.TrimSpace(it.Name)
-		}
-		if title == "" {
 			continue
+		}
+		cover := strings.TrimSpace(it.Poster)
+		if cover != "" && !strings.HasPrefix(cover, "http") {
+			cover = "https://api.mangaslayers.com/uploads/" + strings.TrimPrefix(cover, "/")
 		}
 		out = append(out, MangaCandidate{
 			Source:   "mangaslayer",
 			ID:       fmt.Sprintf("%v", it.ID),
 			Title:    title,
 			Status:   "Manga Slayer (عربي)",
-			CoverURL: it.Cover,
+			CoverURL: cover,
 		})
 	}
 	if len(out) == 0 {
@@ -1607,44 +1613,33 @@ func fetchMangaPillChapters(mangaPath string) ([]MangaChapterCandidate, error) {
 }
 
 func fetchMangaSlayerChapters(mangaID string) ([]MangaChapterCandidate, error) {
-	tok := strings.TrimSpace(os.Getenv("MANGA_SLAYER_TOKEN"))
-	if tok == "" {
-		return nil, fmt.Errorf("يتطلب Manga Slayer توكن MANGA_SLAYER_TOKEN")
-	}
-	if !strings.HasPrefix(strings.ToLower(tok), "bearer ") {
-		tok = "Bearer " + tok
-	}
 	u := fmt.Sprintf("https://api.mangaslayers.com/manga/%s/chapter", url.PathEscape(mangaID))
 	req, _ := http.NewRequest("GET", u, nil)
-	req.Header.Set("Authorization", tok)
-	req.Header.Set("User-Agent", "okhttp/4.12.0")
+	mangaSlayerHeaders(req)
 	resp, err := mangaHTTP.Do(req)
 	if err != nil {
 		return nil, err
 	}
 	defer resp.Body.Close()
-	var parsed struct {
-		Data []struct {
-			ID      interface{} `json:"id"`
-			Number  interface{} `json:"chapter_number"`
-			Chapter interface{} `json:"chapter"`
-			Title   string      `json:"chapter_name"`
-		} `json:"data"`
+	var items []struct {
+		ID      string  `json:"id"`
+		Name    string  `json:"name"`
+		Chapter float64 `json:"chapter"`
 	}
-	if err := json.NewDecoder(resp.Body).Decode(&parsed); err != nil {
+	if err := json.NewDecoder(resp.Body).Decode(&items); err != nil {
 		return nil, err
 	}
 	var out []MangaChapterCandidate
-	for _, c := range parsed.Data {
-		num := fmt.Sprintf("%v", c.Number)
-		if num == "<nil>" || num == "" {
-			num = fmt.Sprintf("%v", c.Chapter)
+	for _, c := range items {
+		num := strings.TrimSpace(c.Name)
+		if num == "" {
+			num = strconv.FormatFloat(c.Chapter, 'f', -1, 64)
 		}
 		out = append(out, MangaChapterCandidate{
 			Source:  "mangaslayer",
-			ID:      fmt.Sprintf("%v", c.ID),
+			ID:      c.ID,
 			Chapter: num,
-			Title:   c.Title,
+			Title:   "الفصل " + num,
 			Lang:    "ar",
 		})
 	}
