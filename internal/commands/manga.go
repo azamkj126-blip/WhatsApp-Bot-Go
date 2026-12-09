@@ -144,7 +144,7 @@ func HandleMangaCommand(ctx *BotContext) {
 	}
 	mangaMu.Unlock()
 
-	sendMessage(ctx, "*[ المانجا والمانهوا — اختر المصدر / التطبيق ]*\n\n1. Team-X (عربي — كل الفصول)\n2. WeebCentral (إنجليزي — كل الفصول)\n3. MangaDex (عربي / إنجليزي)\n4. MangaPill (إنجليزي)\n5. Manga Slayer (يحتاج توكن)\n6. Manga Mello\n7. الكل (بحث شامل)\n\nأرسل رقم المصدر (من 1 إلى 7):")
+	sendMessage(ctx, "*[ المانجا والمانهوا — اختر المصدر / التطبيق ]*\n\n1. Manga Slayer (ar)\n2. Team-X (ar)\n3. WeebCentral (en)\n4. MangaDex (ar/en)\n5. MangaPill (en)\n6. الكل (ar/en)\n\nأرسل رقم المصدر (من 1 إلى 6):")
 }
 
 func runWhatsAppMangaSearch(ctx *BotContext, sessKey, source, query string) {
@@ -220,13 +220,12 @@ func HandleMangaSession(ctx *BotContext) bool {
 
 	if sess.Step == -1 {
 		srcMap := map[string]string{
-			"1": "teamx",
-			"2": "weebcentral",
-			"3": "mangadex",
-			"4": "mangapill",
-			"5": "mangaslayer",
-			"6": "mangamello",
-			"7": "all",
+			"1": "mangaslayer",
+			"2": "teamx",
+			"3": "weebcentral",
+			"4": "mangadex",
+			"5": "mangapill",
+			"6": "all",
 		}
 		clean := strings.TrimSpace(strings.TrimPrefix(lower, "."))
 		src, ok := srcMap[clean]

@@ -231,8 +231,8 @@ func DispatchUserbotCommand(req DispatchRequest) DispatchResponse {
 			}
 		case "manga_source":
 			srcMap := map[string]string{
-				"1": "teamx", "2": "weebcentral", "3": "mangadex",
-				"4": "mangapill", "5": "mangaslayer", "6": "mangamello", "7": "all",
+				"1": "mangaslayer", "2": "teamx", "3": "weebcentral",
+				"4": "mangadex", "5": "mangapill", "6": "all",
 			}
 			if src, ok := srcMap[clean]; ok {
 				if pend.Query != "" {
@@ -538,13 +538,13 @@ func DispatchUserbotCommand(req DispatchRequest) DispatchResponse {
 		ubPendingMu.Lock()
 		ubPending[req.ChatID] = userbotPending{Kind: "manga_source", Query: arg}
 		ubPendingMu.Unlock()
-		return promptItem("[ المانجا والمانهوا — اختر المصدر ]\n----------------------\n1. Team-X (عربي — كل الفصول)\n2. WeebCentral (إنجليزي — كل الفصول)\n3. MangaDex (عربي / إنجليزي)\n4. MangaPill (إنجليزي)\n5. Manga Slayer\n6. Manga Mello\n7. الكل (بحث شامل)\n\nأرسل رقم المصدر (1-7):")
+		return promptItem("[ المانجا والمانهوا — اختر المصدر ]\n----------------------\n1. Manga Slayer (ar)\n2. Team-X (ar)\n3. WeebCentral (en)\n4. MangaDex (ar/en)\n5. MangaPill (en)\n6. الكل (ar/en)\n\nأرسل رقم المصدر (1-6):")
 
 	case ".كتاب", ".رواية", "/book", "/novel":
 		ubPendingMu.Lock()
 		ubPending[req.ChatID] = userbotPending{Kind: "book_source", Query: arg}
 		ubPendingMu.Unlock()
-		return promptItem("[ الكتب والروايات — اختر المصدر ]\n----------------------\n1. Archive.org (PDF)\n2. OpenLibrary\n3. الكل (بحث شامل)\n\nأرسل رقم المصدر (1-3):")
+		return promptItem("[ الكتب والروايات — اختر المصدر ]\n----------------------\n1. Archive.org (ar/en)\n2. OpenLibrary (en)\n3. الكل (ar/en)\n\nأرسل رقم المصدر (1-3):")
 
 	case ".تحويل", ".محول", "/convert":
 		media, name, ok := getMediaBytes(&req)

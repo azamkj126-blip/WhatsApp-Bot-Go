@@ -1901,17 +1901,10 @@ func downloadTeamXPages(chURL string) ([][]byte, error) {
 }
 
 func downloadMangaSlayerPages(chID string) ([][]byte, error) {
-	tok := strings.TrimSpace(os.Getenv("MANGA_SLAYER_TOKEN"))
-	if tok == "" {
-		return nil, fmt.Errorf("يتطلب Manga Slayer توكن MANGA_SLAYER_TOKEN")
-	}
-	if !strings.HasPrefix(strings.ToLower(tok), "bearer ") {
-		tok = "Bearer " + tok
-	}
 	u := fmt.Sprintf("https://api.mangaslayers.com/chapter/%s/pages", url.PathEscape(chID))
 	req, _ := http.NewRequest("GET", u, nil)
-	req.Header.Set("Authorization", tok)
-	req.Header.Set("User-Agent", "okhttp/4.12.0")
+	mangaSlayerHeaders(req)
+	req.Header.Set("X-Manga-Source", "0")
 	resp, err := mangaHTTP.Do(req)
 	if err != nil {
 		return nil, err

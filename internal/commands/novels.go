@@ -117,7 +117,7 @@ func HandleNovelCommand(ctx *BotContext) {
 	}
 	novelMu.Unlock()
 
-	sendMessage(ctx, "*[ الكتب والروايات — اختر المصدر ]*\n\n1. Archive.org (كتب عربية وعالمية PDF)\n2. OpenLibrary (مكتبة أوبن لايبراري)\n3. الكل (بحث شامل)\n\nأرسل رقم المصدر (1 أو 2 أو 3):")
+	sendMessage(ctx, "*[ الكتب والروايات — اختر المصدر ]*\n\n1. Archive.org (ar/en)\n2. OpenLibrary (en)\n3. الكل (ar/en)\n\nأرسل رقم المصدر (1 أو 2 أو 3):")
 }
 
 func runWhatsAppNovelSearch(ctx *BotContext, sessKey, source, query string) {

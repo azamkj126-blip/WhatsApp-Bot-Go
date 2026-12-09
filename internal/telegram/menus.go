@@ -174,19 +174,18 @@ func mangaSourceKeyboard(sid string) *InlineKeyboardMarkup {
 	return &InlineKeyboardMarkup{
 		InlineKeyboard: [][]InlineKeyboardButton{
 			{
-				{Text: "Team-X (عربي)", CallbackData: "manga:src:teamx:" + sid},
-				{Text: "WeebCentral (EN)", CallbackData: "manga:src:weebcentral:" + sid},
+				{Text: "Manga Slayer (ar)", CallbackData: "manga:src:mangaslayer:" + sid},
+				{Text: "Team-X (ar)", CallbackData: "manga:src:teamx:" + sid},
 			},
 			{
-				{Text: "MangaDex", CallbackData: "manga:src:mangadex:" + sid},
-				{Text: "MangaPill", CallbackData: "manga:src:mangapill:" + sid},
+				{Text: "WeebCentral (en)", CallbackData: "manga:src:weebcentral:" + sid},
+				{Text: "MangaDex (ar/en)", CallbackData: "manga:src:mangadex:" + sid},
 			},
 			{
-				{Text: "Manga Slayer", CallbackData: "manga:src:mangaslayer:" + sid},
-				{Text: "Manga Mello", CallbackData: "manga:src:mangamello:" + sid},
+				{Text: "MangaPill (en)", CallbackData: "manga:src:mangapill:" + sid},
+				{Text: "بحث شامل (ar/en)", CallbackData: "manga:src:all:" + sid},
 			},
 			{
-				{Text: "بحث شامل (كل المصادر)", CallbackData: "manga:src:all:" + sid},
 				{Text: "رجوع للقائمة", CallbackData: "menu:home"},
 			},
 		},
@@ -200,11 +199,11 @@ func bookSourceKeyboard(sid string) *InlineKeyboardMarkup {
 	return &InlineKeyboardMarkup{
 		InlineKeyboard: [][]InlineKeyboardButton{
 			{
-				{Text: "Archive.org (PDF)", CallbackData: "book:src:archive:" + sid},
-				{Text: "OpenLibrary", CallbackData: "book:src:openlibrary:" + sid},
+				{Text: "Archive.org (ar/en)", CallbackData: "book:src:archive:" + sid},
+				{Text: "OpenLibrary (en)", CallbackData: "book:src:openlibrary:" + sid},
 			},
 			{
-				{Text: "الكل (بحث شامل)", CallbackData: "book:src:all:" + sid},
+				{Text: "الكل (ar/en)", CallbackData: "book:src:all:" + sid},
 				{Text: "رجوع للقائمة", CallbackData: "menu:home"},
 			},
 		},
